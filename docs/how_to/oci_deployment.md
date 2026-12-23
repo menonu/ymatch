@@ -182,11 +182,17 @@ Staging is not deployed on merge. It is stopped every day at 17:30 UTC
 (02:30 JST) and does not come back after a reboot. Stopping keeps its database
 and uploads; the hostname returns 503 while it is stopped.
 
-To delete staging's data as well, on the VM:
+**Switching between refs with different migrations.** The database is kept, so
+after running a branch that adds a migration, a ref without it (such as `main`)
+cannot start: the workflow fails with a migration error. Reset staging's data,
+then start again. On the VM:
 
 ```bash
 docker compose -p ymatch-staging down --volumes   # -p is required
 ```
+
+Do not start staging while the weekly **OS Update** workflow runs (Mon 19:30
+UTC): a Docker upgrade or reboot would interrupt it.
 
 ### Building on the VM
 
@@ -226,12 +232,14 @@ sidecar, so stop it before production takes the name over.
 2. On the old staging VM: `docker compose --profile ddns -f docker-compose.oci.yml down`.
 3. Deploy production (`deploy-oci.yml`). This creates the `ymatch_edge` network,
    adds the staging route to Caddy, and moves the staging DNS record to this VM.
-4. Check production, then start staging (`action=start`) and check it.
-5. Remove `ssh_public_key_staging`, `nr_display_name_staging` and
+4. Run `task tf:newrelic:plan` and `task tf:newrelic:apply`, so that the
+   container-count alert ignores staging containers.
+5. Check production, then start staging (`action=start`) and check it.
+6. Remove `ssh_public_key_staging`, `nr_display_name_staging` and
    `staging_instance_*` from `terraform.tfvars`, and run `task tf:oci:plan`. It
    must destroy **only** `oci_core_instance.ymatch_staging` (and replace the
    DuckDNS `null_resource`). Then apply. This deletes the old VM and its disk.
-6. Delete the unused secrets `OCI_STAGING_VM_HOST` and `OCI_STAGING_SSH_PRIVATE_KEY`.
+7. Delete the unused secrets `OCI_STAGING_VM_HOST` and `OCI_STAGING_SSH_PRIVATE_KEY`.
 
 ## Management
 

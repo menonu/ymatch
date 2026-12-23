@@ -101,17 +101,24 @@ cat >"$WORK/bin/docker" <<'MOCK'
 echo "$*" >>"$DOCKER_LOG"
 case "$1 $2" in
   "network inspect") exit "${NETWORK_RC:-0}" ;;
+  "compose -f") exit "${UP_RC:-0}" ;;
+  "inspect -f") case "$3" in *State.Running*) echo "${BACKEND_RUNNING:-true}" ;; esac ;;
   "image ls") printf 'abc\nold\nolder\n' ;;
 esac
 MOCK
 chmod +x "$WORK/bin/docker"
-export DOCKER_LOG="$WORK/docker.log"
+export DOCKER_LOG="$WORK/docker.log" STAGING_SETTLE_SECONDS=0
 run() { : >"$DOCKER_LOG"; PATH="$WORK/bin:$PATH" "$WORK/repo/scripts/oci_staging.sh" "$@"; }
 
 run up >/dev/null || fail "up failed"
 grep -q 'docker-compose.staging.yml up -d --no-build --wait' "$DOCKER_LOG" || fail "up must start prebuilt images"
 grep -qx 'image rm ymatch-staging-backend:older' "$DOCKER_LOG" || fail "old staging images must be pruned"
 grep -qE '(image rm|image ls.*) ymatch-(backend|frontend)' "$DOCKER_LOG" && fail "staging must not touch production images"
+if UP_RC=1 run up >/dev/null 2>&1; then fail "a failed start must fail the job"; fi
+grep -qx 'image rm ymatch-staging-backend:older' "$DOCKER_LOG" || fail "failed starts must still prune images"
+if out="$(BACKEND_RUNNING=false run up 2>&1)"; then fail "a backend that exits must fail the job"; fi
+[[ "$out" == *"down --volumes"* ]] || fail "a crashed backend must point at the data reset"
+grep -q 'logs --tail 30 ymatch_staging_backend' "$DOCKER_LOG" || fail "a crashed backend must show its log"
 if NETWORK_RC=1 run up >/dev/null 2>&1; then fail "up must fail without the edge network"; fi
 if IMAGE_TAG="" run up >/dev/null 2>&1; then fail "up must require IMAGE_TAG"; fi
 ( unset DB_PASSWORD IMAGE_TAG; run down >/dev/null ) || fail "down must not need secrets"

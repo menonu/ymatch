@@ -33,8 +33,21 @@ staging_up() {
 
   local previous_images
   previous_images="$(oci_running_app_images)"
-  docker compose -f "$REPO_DIR/docker-compose.staging.yml" up -d --no-build --wait
+  local rc=0
+  docker compose -f "$REPO_DIR/docker-compose.staging.yml" up -d --no-build --wait || rc=$?
+  # Also after a failure, or repeated attempts would fill production's disk.
   oci_prune_app_images "$previous_images"
+
+  # The backend migrates its database on startup and exits if that fails.
+  sleep "${STAGING_SETTLE_SECONDS:-5}"
+  if [ "$(docker inspect -f '{{.State.Running}}' ymatch_staging_backend 2>/dev/null)" != "true" ]; then
+    docker logs --tail 30 ymatch_staging_backend >&2 || true
+    echo "ERROR: the staging backend is not running." >&2
+    echo "If a migration is missing or changed, the kept database comes from another ref." >&2
+    echo "Reset staging data with: docker compose -p ymatch-staging down --volumes" >&2
+    return 1
+  fi
+  return "$rc"
 }
 
 case "${1:-}" in

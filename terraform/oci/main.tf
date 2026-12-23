@@ -146,8 +146,7 @@ data "oci_core_images" "ubuntu_arm" {
   sort_order               = "DESC"
 }
 
-# NOTE: the original `ymatch` (v1) instance was retired in issue #209 to free
-# A1 free-tier quota for the dedicated staging VM. Removing this resource block
+# NOTE: the original `ymatch` (v1) instance was retired in issue #209. Removing this resource block
 # also removed its `prevent_destroy` guard, so `terraform apply` will plan to
 # destroy the retired v1 instance — review that destroy action before approving.
 
