@@ -394,7 +394,7 @@ impl Sim<'_> {
     }
 
     /// Run one action and check that it changed what it should and no more.
-    async fn act(&mut self, step: usize) -> String {
+    async fn act(&mut self, step: usize, history: &[String]) -> String {
         let mut expected = self.match_rows().await;
         let legs = self.legs().await;
         let effect = match step {
@@ -429,7 +429,12 @@ impl Sim<'_> {
             }
         }
         self.count("cancelled", cancelled);
-        assert_eq!(self.match_rows().await, expected, "after: {}", effect.text);
+        assert_eq!(
+            self.match_rows().await,
+            expected,
+            "after: {} {history:#?}",
+            effect.text
+        );
         effect.text
     }
 
@@ -492,6 +497,14 @@ impl Sim<'_> {
         result
     }
 
+    /// Whether `user` sees the match as completed on their side.
+    async fn completed(&self, match_id: i64, user: i64) -> bool {
+        list_user_matches(self.pool, user)
+            .await
+            .iter()
+            .any(|m| json_i64(m, "id") == match_id && m["completedByMe"] == true)
+    }
+
     /// One user does one thing, choosing from what their match list shows.
     async fn user_action(&mut self) -> Effect {
         let user = self.users[self.rng.below(self.users.len() as u64) as usize];
@@ -538,6 +551,8 @@ impl Sim<'_> {
                 };
             }
         };
+        let partner = partner_of(seen, user);
+        let partner_completed = self.completed(id, partner).await;
         let result = match action {
             "offer" | "counter" => self.propose(seen, user, banned).await,
             "apply" => apply_inventory(self.pool, id, user).await,
@@ -545,6 +560,20 @@ impl Sim<'_> {
         };
         assert!(!result.is_server_error(), "{action} returned {result}");
         let done = result == StatusCode::OK;
+        // Accept and apply may be refused, e.g. for an unbalanced offer.
+        assert!(
+            done || !["reject", "complete"].contains(&action),
+            "{action} match {id} ({status}) returned {result}"
+        );
+        if action == "complete" {
+            // ADR 0018: each user completes for themselves only.
+            assert!(self.completed(id, user).await, "{user} completed {id}");
+            assert_eq!(
+                self.completed(id, partner).await,
+                partner_completed,
+                "{user} completing {id} must not complete it for {partner}"
+            );
+        }
         self.count(action, done as usize);
         Effect {
             text: format!("user {user}: {action} match {id} ({status}) -> {result}"),
@@ -681,7 +710,7 @@ async fn check_random_journey(pool: &PgPool, seed: u64) {
             sim.pass(&history).await;
             history.push("matcher pass".to_string());
         } else {
-            let action = sim.act(step).await;
+            let action = sim.act(step, &history).await;
             history.push(action);
         }
         sim.check_views(&history).await;
