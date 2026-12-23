@@ -75,15 +75,19 @@ Canonical narrative for **HAVE / WANT / TRADE** roles and gates:
 ## Matching strategy
 
 A **background task** in the API process (`MATCHING_INTERVAL_SECONDS`) runs
-`matching::run_matching_algorithm`. The job is a thin nested loop; each SQL
-step is a named `MatchRepository` method:
+`matching::run_matching_algorithm`:
 
-1. `list_matchable_wants` — WANT rows (live merch, non-banned, non-null group).
-2. `list_users_trading_merch` — partners TRADEing that merch.
-3. `list_user_trade_merch_ids_in_group` — reciprocal TRADs in the same group.
-4. `user_wants_live_merch` — partner WANTs that reciprocal merch.
-5. `find_for_pair_group` → `insert_pending` or `reopen_terminal` (ADR 0012),
-   then best-effort notify.
+1. `list_match_candidates` finds, in one set-based query, every pair and group
+   with a mutual TRADE/WANT edge (live merch, non-banned users, non-empty group)
+   and no active or COMPLETED match. Pairs come oldest WANT first.
+2. For each result, `insert_pending` or `reopen_terminal` (ADR 0012), then
+   best-effort notify.
+
+The number of queries needed to find candidates is constant, but the work is
+not: the query joins every WANT with every TRADE of the same item, so its cost
+grows with the square of the users per item. PostgreSQL limits the memory of
+each sort or hash step (`work_mem`, `hash_mem_multiplier`) and spills larger ones
+to temporary disk.
 
 Only **TRADE** and **WANT** participate in matching. **HAVE** is ignored by the
 matcher (optional ownership bookkeeping — see [inventory semantics](06-runtime.md#inventory-status-semantics)).

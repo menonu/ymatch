@@ -49,17 +49,12 @@ Runs inside the API process on an interval (`MATCHING_INTERVAL_SECONDS`).
 
 ```mermaid
 flowchart TD
-  A[Tick] --> B[Load WANT inventory rows<br/>active merch, non-null group, not banned]
-  B --> C[For each WANT: find other users TRADING that merch]
-  C --> D{Partner has WANT for something<br/>I TRADE in same event+group?}
-  D -->|yes| E{Row for pair+group?}
-  D -->|no| F[Next candidate]
-  E -->|none| G[Insert PENDING]
-  E -->|REJECTED or CANCELLED| H[Reopen same row to PENDING<br/>+ rematch annotation ADR 0012]
-  E -->|active or COMPLETED| F
-  G --> F
-  H --> F
-  F --> I[Sleep until next interval]
+  A[Tick] --> B[One query: pairs with mutual TRADE/WANT in the same event+group<br/>active merch, non-empty group, not banned, oldest WANT first]
+  B --> C[For each pair+group without an active or COMPLETED match]
+  C -->|no row| D[Insert PENDING]
+  C -->|REJECTED or CANCELLED| E[Reopen same row to PENDING<br/>+ rematch annotation ADR 0012]
+  D --> F[Sleep until next interval]
+  E --> F
 ```
 
 Matching creates or reopens **PENDING** opportunities. After insert or rematch

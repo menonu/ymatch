@@ -6,7 +6,7 @@
 //! - HTTP handlers (read-only paths: list, get, snapshot, items, counts)
 //! - [`crate::services::match_lifecycle::MatchLifecycleService`]
 //!   (transactional writes: offer, change_status, apply_inventory)
-//! - [`crate::matching::run_matching_algorithm`] (small scan-step queries,
+//! - [`crate::matching::run_matching_algorithm`] (candidate scan,
 //!   PENDING insert, ADR 0012 rematch reopen)
 //!
 //! Phase 4 of #163 fixes the N+1 problem in the previous
@@ -42,7 +42,7 @@
 //! - [`read`] — list/get/counts/snapshot
 //! - [`write`] — lifecycle writes (status, legs, delete, inventory applied)
 //! - [`capacity`] — ADR 0010 mutual capacity + system cancel
-//! - [`matcher`] — periodic matcher scan steps / insert / rematch
+//! - [`matcher`] — periodic matcher candidate scan / insert / rematch
 
 mod capacity;
 mod matcher;
@@ -122,13 +122,18 @@ impl MatchRepository {
     }
 }
 
-/// One WANT row that may seed a match ([`MatchRepository::list_matchable_wants`]).
+/// A pair that needs a match inserted or reopened in one group
+/// ([`MatchRepository::list_match_candidates`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MatchableWant {
-    pub user_id: i32,
-    pub merch_id: i32,
+pub struct MatchCandidate {
+    /// Owner of the WANT that seeds the match; stored as `user1`.
+    pub want_user_id: i32,
+    /// Partner who TRADEs the wanted merch; stored as `user2`.
+    pub trade_user_id: i32,
     pub event_id: i32,
     pub group_name: String,
+    /// `(match_id, status)` of the REJECTED/CANCELLED match to reopen.
+    pub terminal_match: Option<(i32, String)>,
 }
 
 /// Lightweight active-match row used for ADR 0010 capacity re-evaluation.
@@ -154,6 +159,13 @@ pub const CANCEL_REASON_INVENTORY_CAPACITY: &str = "INVENTORY_CAPACITY";
 /// Stable cancel reason code for SYSTEM message `content` (ADR 0008).
 /// Display copy is localized on the client — do not store English prose.
 pub const CANCEL_REASON_MERCH_DELETED: &str = "MERCH_DELETED";
+
+/// Terminal statuses the matcher reopens to PENDING (ADR 0012).
+///
+/// Each needs a SYSTEM message reason in `matching::rematch_reason_for`, and
+/// must be allowed by the `matches_last_terminal_status_check` constraint, so
+/// adding one takes a migration.
+pub const REMATCHABLE_STATUSES: [&str; 2] = ["REJECTED", "CANCELLED"];
 
 /// Stable rematch reason codes for SYSTEM message `content` (ADR 0012 / #477).
 /// Display copy is localized on the client — do not store English prose.
