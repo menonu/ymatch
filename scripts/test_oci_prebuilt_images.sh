@@ -116,4 +116,12 @@ grep -qF "github.event.workflow_run.head_repository.full_name == github.reposito
   || fail "staging deploy must reject runs from forks"
 pass "staging deploy ignores fork pull requests"
 
+# 8. Images are compiled with the Rust version CI tests with
+ci_rust="$(sed -n 's/^ *toolchain: *//p' "$REPO_ROOT/.github/workflows/ci.yml" | head -1)"
+for f in backend.Dockerfile.prod backend.Dockerfile.deps; do
+  grep -qE "^FROM ghcr.io/menonu/ymatch/rust:${ci_rust}-slim( |$)" "$REPO_ROOT/$f" \
+    || fail "$f must use Rust $ci_rust, the version pinned in ci.yml"
+done
+pass "backend images use CI's Rust version ($ci_rust)"
+
 echo "All prebuilt image checks passed."
