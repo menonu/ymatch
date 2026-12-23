@@ -19,6 +19,7 @@
 use crate::notifications;
 use crate::repositories::match_::{
     MatchCandidate, MatchRepository, REMATCH_REASON_AFTER_CANCELLED, REMATCH_REASON_AFTER_REJECTED,
+    REMATCHABLE_STATUSES,
 };
 use crate::repositories::push_subscription::PushSubscriptionRepository;
 use crate::repositories::user::UserRepository;
@@ -71,13 +72,12 @@ pub enum ExistingMatchAction {
 ///
 /// `existing_status` is `None` when no row exists for the (pair, group).
 ///
-/// `MatchRepository::list_match_candidates` filters on the same statuses, so
-/// change both together. The matcher never sees a `Skip` row; that arm is a
-/// safeguard.
+/// The matcher's query applies the same [`REMATCHABLE_STATUSES`], so `Skip` is
+/// only a safeguard there.
 pub fn existing_match_action(existing_status: Option<&str>) -> ExistingMatchAction {
     match existing_status {
         None => ExistingMatchAction::Insert,
-        Some("REJECTED") | Some("CANCELLED") => ExistingMatchAction::Reopen,
+        Some(s) if REMATCHABLE_STATUSES.contains(&s) => ExistingMatchAction::Reopen,
         Some(_) => ExistingMatchAction::Skip,
     }
 }
@@ -273,6 +273,13 @@ mod tests {
     }
 
     // --- rematch_reason_for ---
+
+    #[test]
+    fn every_rematchable_status_has_a_reason() {
+        for status in REMATCHABLE_STATUSES {
+            assert!(rematch_reason_for(status).is_some(), "status {status}");
+        }
+    }
 
     #[test]
     fn rematch_reasons_for_terminal_only() {

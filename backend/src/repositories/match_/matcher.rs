@@ -4,7 +4,7 @@
 //! one query; `matching.rs` then calls `insert_pending` or `reopen_terminal`
 //! for each.
 
-use super::{MatchCandidate, MatchRepository};
+use super::{MatchCandidate, MatchRepository, REMATCHABLE_STATUSES};
 use crate::error::AppError;
 use sqlx::Row;
 
@@ -13,22 +13,23 @@ impl MatchRepository {
     /// inserted or reopened, oldest seeding WANT first.
     ///
     /// One query however many WANTs and partners there are (#607). Its cost
-    /// still grows with the WANT × TRADE pairs per item:
+    /// still grows with the WANT × TRADE pairs per item.
     ///
-    /// 1. `usable` — WANT/TRADE rows that may take part: quantity > 0
-    ///    (ADR 0010 / 0012), merch live and trade-enabled, non-empty group
-    ///    (ADR 0001), user not banned. `is_free` is false while the user has
-    ///    that merch in an OFFERED/ACCEPTED match.
-    /// 2. `pairs` — every "one TRADEs what the other WANTs" row, aggregated
-    ///    per unordered pair (`lo` < `hi`) and group. Both directions must
-    ///    exist. `lo_since` / `hi_since` is the oldest WANT of that user
-    ///    that may *seed* a match, i.e. a free WANT meeting a free TRADE;
-    ///    items that are not free can still reciprocate.
-    /// 3. The user with the oldest seeding WANT becomes `user1`. Pairs whose
-    ///    match is active or COMPLETED are dropped (ADR 0012).
+    /// Each step holds one kind of rule, so a rule changes in one place:
     ///
-    /// `group_key` stands in for `(event_id, group_name)` to keep the rows
-    /// being aggregated small.
+    /// | To change | Edit |
+    /// |---|---|
+    /// | which merch can be matched | `matchable_merch` |
+    /// | which matches lock an item | `locked` |
+    /// | which users / inventory rows take part | `usable` |
+    /// | what counts as supply for a WANT | `edges` |
+    /// | what makes a pair mutual | `pairs` (`HAVING`) |
+    /// | which existing matches are reopened | [`REMATCHABLE_STATUSES`] |
+    /// | who becomes `user1` | `directed` |
+    /// | processing order | final `ORDER BY` |
+    ///
+    /// `tests/matcher` restates the rules as plain loops (`expected_edges`);
+    /// change it together with the query.
     pub async fn list_match_candidates(&self) -> Result<Vec<MatchCandidate>, AppError> {
         let mut tx = self.pool.begin().await?;
         // For this transaction only. JIT-compiling the query costs more than
@@ -42,65 +43,81 @@ impl MatchRepository {
         .await?;
         let rows = sqlx::query(
             r#"
-            WITH merch AS (
+            WITH matchable_merch AS (
+                -- `group_key` is one integer per (event, group).
                 SELECT id, MIN(id) OVER (PARTITION BY event_id, group_name) AS group_key
                 FROM merchandise
-                WHERE is_deleted = false AND trade_enabled = true AND group_name <> ''
+                WHERE is_deleted = false
+                  AND trade_enabled = true
+                  AND group_name <> ''                      -- also drops NULL (ADR 0001)
             ),
             locked AS (
-                SELECT DISTINCT p.user_id, mi.merch_id
+                -- Items a user has on the table in an ongoing negotiation.
+                SELECT DISTINCT participant.user_id, mi.merch_id
                 FROM matches mat
                 JOIN match_items mi ON mi.match_id = mat.id
-                CROSS JOIN LATERAL (VALUES (mat.user1_id), (mat.user2_id)) AS p(user_id)
+                CROSS JOIN LATERAL (VALUES (mat.user1_id), (mat.user2_id))
+                    AS participant(user_id)
                 WHERE mat.status IN ('OFFERED', 'ACCEPTED')
             ),
             usable AS MATERIALIZED (
                 SELECT i.user_id, i.merch_id, i.status, m.group_key,
                        COALESCE(i.updated_at, 'infinity') AS since,
-                       l.user_id IS NULL AS is_free
+                       locked.user_id IS NOT NULL AS is_locked
                 FROM inventory i
-                JOIN merch m ON m.id = i.merch_id
+                JOIN matchable_merch m ON m.id = i.merch_id
                 JOIN users u ON u.id = i.user_id
-                LEFT JOIN locked l ON l.user_id = i.user_id AND l.merch_id = i.merch_id
+                LEFT JOIN locked ON locked.user_id = i.user_id
+                                AND locked.merch_id = i.merch_id
                 WHERE i.status IN ('WANT', 'TRADE')
-                  AND i.quantity > 0
+                  AND i.quantity > 0                        -- ADR 0010 / 0012
                   AND u.is_banned = false
             ),
-            pairs AS (
-                SELECT LEAST(w.user_id, t.user_id) AS lo,
-                       GREATEST(w.user_id, t.user_id) AS hi,
-                       w.group_key,
-                       MIN(w.since) FILTER (
-                           WHERE w.user_id < t.user_id AND w.is_free AND t.is_free) AS lo_since,
-                       MIN(w.since) FILTER (
-                           WHERE w.user_id > t.user_id AND w.is_free AND t.is_free) AS hi_since
+            edges AS (
+                -- `trader` TRADEs something `wanter` WANTs.
+                -- An edge with a locked item can complete a pair but not start
+                -- one, so it has no `seed_since`.
+                SELECT w.user_id AS wanter, t.user_id AS trader, w.group_key,
+                       CASE WHEN NOT w.is_locked AND NOT t.is_locked
+                            THEN w.since END AS seed_since
                 FROM usable w
                 JOIN usable t ON t.merch_id = w.merch_id AND t.user_id <> w.user_id
                 WHERE w.status = 'WANT' AND t.status = 'TRADE'
+            ),
+            pairs AS (
+                -- One row per two users (a < b) and group, with edges both ways.
+                SELECT LEAST(wanter, trader) AS user_a,
+                       GREATEST(wanter, trader) AS user_b,
+                       group_key,
+                       MIN(seed_since) FILTER (WHERE wanter < trader) AS a_seed_since,
+                       MIN(seed_since) FILTER (WHERE wanter > trader) AS b_seed_since
+                FROM edges
                 GROUP BY 1, 2, 3
-                HAVING bool_or(w.user_id < t.user_id) AND bool_or(w.user_id > t.user_id)
+                HAVING bool_or(wanter < trader) AND bool_or(wanter > trader)
+            ),
+            directed AS (
+                -- The user with the older seeding WANT is the wanter.
+                SELECT *, COALESCE(a_seed_since <= b_seed_since, b_seed_since IS NULL)
+                          AS a_is_wanter
+                FROM pairs
+                WHERE a_seed_since IS NOT NULL OR b_seed_since IS NOT NULL
             )
-            SELECT CASE WHEN d.lo_seeds THEN p.lo ELSE p.hi END AS want_user_id,
-                   CASE WHEN d.lo_seeds THEN p.hi ELSE p.lo END AS trade_user_id,
+            SELECT CASE WHEN p.a_is_wanter THEN p.user_a ELSE p.user_b END AS want_user_id,
+                   CASE WHEN p.a_is_wanter THEN p.user_b ELSE p.user_a END AS trade_user_id,
                    g.event_id, g.group_name,
                    mat.id AS match_id, mat.status AS match_status
-            FROM pairs p
-            CROSS JOIN LATERAL (
-                SELECT p.lo_since IS NOT NULL
-                       AND (p.hi_since IS NULL OR p.lo_since <= p.hi_since) AS lo_seeds
-            ) d
+            FROM directed p
             JOIN merchandise g ON g.id = p.group_key
             LEFT JOIN matches mat
-                   ON LEAST(mat.user1_id, mat.user2_id) = p.lo
-                  AND GREATEST(mat.user1_id, mat.user2_id) = p.hi
+                   ON LEAST(mat.user1_id, mat.user2_id) = p.user_a
+                  AND GREATEST(mat.user1_id, mat.user2_id) = p.user_b
                   AND mat.event_id = g.event_id
                   AND mat.group_name = g.group_name
-            WHERE (p.lo_since IS NOT NULL OR p.hi_since IS NOT NULL)
-              -- Keep in step with `matching::existing_match_action`.
-              AND (mat.id IS NULL OR mat.status IN ('REJECTED', 'CANCELLED'))
-            ORDER BY LEAST(p.lo_since, p.hi_since), want_user_id, trade_user_id
+            WHERE mat.id IS NULL OR mat.status = ANY($1)
+            ORDER BY LEAST(p.a_seed_since, p.b_seed_since), want_user_id, trade_user_id
             "#,
         )
+        .bind(&REMATCHABLE_STATUSES[..])
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -165,12 +182,13 @@ impl MatchRepository {
                 last_terminal_status = $2,
                 last_terminal_at = NOW()
             WHERE id = $1
-              AND status IN ('REJECTED', 'CANCELLED')
+              AND status = ANY($3)
             RETURNING id, user1_id
             "#,
         )
         .bind(match_id)
         .bind(prior_status)
+        .bind(&REMATCHABLE_STATUSES[..])
         .fetch_optional(&mut *tx)
         .await?;
 

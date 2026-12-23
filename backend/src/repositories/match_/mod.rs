@@ -160,6 +160,11 @@ pub const CANCEL_REASON_INVENTORY_CAPACITY: &str = "INVENTORY_CAPACITY";
 /// Display copy is localized on the client — do not store English prose.
 pub const CANCEL_REASON_MERCH_DELETED: &str = "MERCH_DELETED";
 
+/// Terminal statuses the matcher reopens to PENDING (ADR 0012).
+///
+/// Each needs a SYSTEM message reason in `matching::rematch_reason_for`.
+pub const REMATCHABLE_STATUSES: [&str; 2] = ["REJECTED", "CANCELLED"];
+
 /// Stable rematch reason codes for SYSTEM message `content` (ADR 0012 / #477).
 /// Display copy is localized on the client — do not store English prose.
 pub const REMATCH_REASON_AFTER_REJECTED: &str = "REMATCH_AFTER_REJECTED";
