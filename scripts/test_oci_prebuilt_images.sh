@@ -22,11 +22,13 @@ source "$SCRIPT_DIR/oci_deploy_common.sh"
 
 PRESENT_IMAGES=""
 IMAGE_LS=""
+RUNNING_TAG=""
 docker() {
   printf '%s\n' "$*" >>"$DOCKER_LOG"
   case "$1 $2" in
     "image inspect") [[ " $PRESENT_IMAGES " == *" $3 "* ]] ;;
     "image ls") printf '%s\n' "$IMAGE_LS" ;;
+    "inspect -f") [ -n "$RUNNING_TAG" ] && printf '%s\n' "${4/_/-}:$RUNNING_TAG" ;;
     *) return 0 ;;
   esac
 }
@@ -57,7 +59,22 @@ IMAGE_TAG="" oci_compose_up_stack "$WORK"
 grep -q -- '--no-build' "$DOCKER_LOG" && fail "on-host mode must not pass --no-build"
 pass "compose up uses --no-build only in prebuilt mode"
 
-# 4. Prune keeps the current tag and the newest other one
+# 4a. Prune keeps the version that was running, even when a newer image that
+#     never ran (failed deploy) or was rolled back is present.
+: >"$DOCKER_LOG"
+IMAGE_LS=$'current\nneverran\nprevious'
+RUNNING_TAG=previous
+running="$(oci_running_app_images)"
+IMAGE_TAG=current oci_prune_app_images "$running"
+for repo in ymatch-backend ymatch-frontend; do
+  grep -qx "image rm $repo:neverran" "$DOCKER_LOG" || fail "$repo:neverran must be pruned"
+  grep -qx "image rm $repo:previous" "$DOCKER_LOG" && fail "$repo:previous (was running) must be kept"
+done
+RUNNING_TAG=""
+oci_running_app_images >/dev/null || fail "no running containers must not be an error"
+pass "image prune keeps the previously running version"
+
+# 4b. Without a known previous version, keep the newest other tag
 : >"$DOCKER_LOG"
 IMAGE_LS=$'newer\ncurrent\nold\nolder'
 IMAGE_TAG=current oci_prune_app_images
@@ -89,5 +106,14 @@ for f in oci_deploy_production.sh oci_deploy_staging.sh; do
   done
 done
 pass "deploy scripts honour prebuilt mode"
+
+# 7. Fork PRs must not reach the privileged staging job: it runs code from the
+#    commit under deploy with the SSH key on disk.
+STAGING_WF="$REPO_ROOT/.github/workflows/deploy-oci-staging.yml"
+grep -qF "github.event.workflow_run.event == 'push'" "$STAGING_WF" \
+  || fail "staging deploy must only follow push-triggered CI runs"
+grep -qF "github.event.workflow_run.head_repository.full_name == github.repository" "$STAGING_WF" \
+  || fail "staging deploy must reject runs from forks"
+pass "staging deploy ignores fork pull requests"
 
 echo "All prebuilt image checks passed."

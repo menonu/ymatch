@@ -15,9 +15,14 @@ jobs:
   deploy:
     # arm64: app images are built here for the Ampere A1 VM (#603).
     runs-on: ubuntu-24.04-arm
+    # This job runs code from the deployed commit with the SSH key on disk, so
+    # it must never follow a pull_request run: a fork's own `main` branch also
+    # reports head_branch == 'main'.
     if: >
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
        github.event.workflow_run.head_branch == 'main')
     timeout-minutes: 60
     permissions:
@@ -74,7 +79,8 @@ jobs:
             rm -rf "$REPO_DIR"
             git clone "$REPO_URL" "$REPO_DIR"
             cd "$REPO_DIR"
-            git checkout "$REF"
+            # Stay on a branch: the manual scripts run `git pull`.
+            git checkout -B main "$REF"
           fi
           SYNC_SCRIPT
 

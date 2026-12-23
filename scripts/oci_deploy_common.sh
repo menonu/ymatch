@@ -16,7 +16,8 @@
 #   oci_prune_build_cache                 - cap BuildKit cache (OCI_BUILD_CACHE_KEEP)
 #   oci_use_prebuilt_images               - true when IMAGE_TAG is set (#603)
 #   oci_require_prebuilt_images           - fail unless the IMAGE_TAG images are loaded
-#   oci_prune_app_images                  - keep the current + previous app images
+#   oci_running_app_images                - images of the running app containers
+#   oci_prune_app_images [<previous>]     - keep the current + previous app images
 #
 # Required env (set by caller): DB_PASSWORD, PUBLIC_IP, DOMAIN, GIT_HASH
 #   DOMAIN — public FQDN (e.g. from GitHub Actions var OCI_DOMAIN / OCI_DOMAIN_STAGING,
@@ -187,22 +188,41 @@ oci_require_prebuilt_images() {
   done
 }
 
-# Keep the running tag plus the newest other one for rollback. Non-fatal, like
+# Print the image each running app container uses, one per line. Call before
+# `up` so oci_prune_app_images knows which version is the rollback target.
+oci_running_app_images() {
+  local container
+  for container in ymatch_backend ymatch_frontend; do
+    docker inspect -f '{{.Config.Image}}' "$container" 2>/dev/null || true
+  done
+}
+
+# Keep the current tag plus one for rollback: the version that was running
+# before this deploy (<previous images>, from oci_running_app_images), or the
+# newest other tag when that is unknown or unchanged. Non-fatal, like
 # oci_prune_build_cache: a finished roll-out must not fail on cleanup.
 oci_prune_app_images() {
-  local current="${IMAGE_TAG:-local}" repo tag kept
+  local previous_images="${1:-}" current="${IMAGE_TAG:-local}" repo image tag keep
   for repo in "${OCI_APP_IMAGES[@]}"; do
-    kept=0
+    keep=""
+    while read -r image; do
+      case "$image" in
+        "$repo") keep=latest ;;
+        "$repo":*) keep="${image#"$repo":}" ;;
+      esac
+    done <<<"$previous_images"
+    if [ "$keep" = "$current" ]; then
+      keep=""
+    fi
     # `docker image ls` lists newest first.
     while read -r tag; do
       if [ -z "$tag" ] || [ "$tag" = "$current" ] || [ "$tag" = "<none>" ]; then
         continue
       fi
-      if [ "$kept" -eq 0 ]; then
-        kept=1
-        continue
+      keep="${keep:-$tag}"
+      if [ "$tag" != "$keep" ]; then
+        docker image rm "$repo:$tag" || echo "⚠️  could not remove $repo:$tag; continuing" >&2
       fi
-      docker image rm "$repo:$tag" || echo "⚠️  could not remove $repo:$tag; continuing" >&2
     done < <(docker image ls --format '{{.Tag}}' "$repo")
   done
 }

@@ -80,7 +80,8 @@ jobs:
             rm -rf "$REPO_DIR"
             git clone "$REPO_URL" "$REPO_DIR"
             cd "$REPO_DIR"
-            git checkout "$REF"
+            # Stay on a branch: the manual scripts run `git pull`.
+            git checkout -B main "$REF"
           fi
           SYNC_SCRIPT
 

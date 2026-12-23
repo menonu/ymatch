@@ -82,9 +82,10 @@ else
     db backend frontend caddy
 fi
 
+previous_images="$(oci_running_app_images)"
 oci_compose_up_stack "$REPO_DIR"
 oci_prune_build_cache
-oci_prune_app_images
+oci_prune_app_images "$previous_images"
 
 echo ""
 echo "Waiting for staging services to start..."
