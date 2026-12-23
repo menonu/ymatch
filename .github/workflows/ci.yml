@@ -167,6 +167,9 @@ jobs:
       - name: Test prebuilt image deploy path
         run: scripts/test_oci_prebuilt_images.sh
 
+      - name: Test staging isolation
+        run: scripts/test_oci_staging.sh
+
   oci-os-update:
     # Regression guard for #592: OS update script (mocked apt/systemd) —
     # check mode read-only, Docker blacklisted, no auto-reboot, reboot policy.

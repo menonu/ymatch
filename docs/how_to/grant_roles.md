@@ -32,7 +32,7 @@ The script auto-selects its database connection:
 
 - **Default** — `docker exec` into the running `ymatch_db` container. The
   container name `ymatch_db` is identical in `docker-compose.yml` (local dev)
-  and `docker-compose.oci.yml` (staging/prod), so the same command works
+  and `docker-compose.oci.yml` (production), so the same command works
   everywhere the docker stack is running.
 - **Override** — set `DATABASE_URL` (e.g. `postgres://user:pass@host:5432/db`)
   to connect via `psql` directly, useful over an SSH tunnel or where the
@@ -46,16 +46,26 @@ The script auto-selects its database connection:
 
 This execs into the local `ymatch_db` container (started by `task db:up`).
 
-### Staging or production
+### Production
 
 SSH onto the VM (see [OCI Deployment](./oci_deployment.md) for SSH access),
 then run the script from the repo checkout on the VM — it will exec into the
-VM's `ymatch_db` container, which is that environment's database:
+VM's `ymatch_db` container, which is the production database:
 
 ```bash
 ssh <vm>
 cd ~/ymatch
 ./scripts/grant_role.sh alice moderator
+```
+
+### Staging
+
+Staging runs on the **same VM** as production, so name its database container
+explicitly. Without `DB_CONTAINER` the command changes production.
+
+```bash
+cd ~/ymatch
+DB_CONTAINER=ymatch_staging_db ./scripts/grant_role.sh alice moderator
 ```
 
 For non-docker access (e.g. a forwarded port over SSH), set `DATABASE_URL`:

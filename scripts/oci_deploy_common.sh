@@ -20,9 +20,10 @@
 #   oci_prune_app_images [<previous>]     - keep the current + previous app images
 #
 # Required env (set by caller): DB_PASSWORD, PUBLIC_IP, DOMAIN, GIT_HASH
-#   DOMAIN — public FQDN (e.g. from GitHub Actions var OCI_DOMAIN / OCI_DOMAIN_STAGING,
+#   DOMAIN — public FQDN (e.g. from GitHub Actions var OCI_DOMAIN,
 #            or the previous compose .env). No hardcoded hostname defaults in scripts.
 # Optional env:
+#   STAGING_DOMAIN      - FQDN Caddy routes to the on-demand staging stack (#605)
 #   DUCKDNS_SUBDOMAIN   - bare DuckDNS name; default: first label of DOMAIN
 #   DUCKDNS_TOKEN       - enable the duckdns keep-alive sidecar (A record is
 #                         also set by Terraform; deploys never call the DuckDNS
@@ -98,7 +99,7 @@ with open(path, encoding="utf-8") as f:
 # password from positional arg / CI env so CLI password updates are not sticky).
 oci_load_domain_env() {
   local dir="${1:-$HOME/ymatch}"
-  oci_load_env_keys "$dir" DOMAIN DUCKDNS_TOKEN
+  oci_load_env_keys "$dir" DOMAIN DUCKDNS_TOKEN STAGING_DOMAIN
 }
 
 # Backward-compatible alias: domain keys only (not the full compose secret set).
@@ -113,7 +114,7 @@ oci_load_compose_env() {
 # Call after oci_load_domain_env. Exports DOMAIN and DUCKDNS_SUBDOMAIN.
 oci_require_domain() {
   if [ -z "${DOMAIN:-}" ]; then
-    echo "ERROR: DOMAIN is required (set env DOMAIN, GitHub variable OCI_DOMAIN / OCI_DOMAIN_STAGING, or a prior .env)." >&2
+    echo "ERROR: DOMAIN is required (set env DOMAIN, GitHub variable OCI_DOMAIN, or a prior .env)." >&2
     return 1
   fi
 
@@ -136,7 +137,13 @@ oci_require_domain() {
     DUCKDNS_SUBDOMAIN="$derived"
   fi
 
-  export DOMAIN DUCKDNS_SUBDOMAIN
+  # The sidecar also keeps the staging name on this host (#605).
+  DUCKDNS_SUBDOMAINS="$DUCKDNS_SUBDOMAIN"
+  if [ -n "${STAGING_DOMAIN:-}" ]; then
+    DUCKDNS_SUBDOMAINS+=",${STAGING_DOMAIN%%.*}"
+  fi
+
+  export DOMAIN DUCKDNS_SUBDOMAIN DUCKDNS_SUBDOMAINS
 }
 
 # True when DuckDNS keep-alive can be enabled for this deploy.
@@ -191,9 +198,10 @@ oci_require_prebuilt_images() {
 # Print the image each running app container uses, one per line. Call before
 # `up` so oci_prune_app_images knows which version is the rollback target.
 oci_running_app_images() {
-  local container
-  for container in ymatch_backend ymatch_frontend; do
-    docker inspect -f '{{.Config.Image}}' "$container" 2>/dev/null || true
+  local repo
+  for repo in "${OCI_APP_IMAGES[@]}"; do
+    # Containers are named after their image, with underscores.
+    docker inspect -f '{{.Config.Image}}' "${repo//-/_}" 2>/dev/null || true
   done
 }
 
@@ -278,7 +286,7 @@ oci_get_git_hash() {
 # Containers must already be running.
 #
 # Args (all optional):
-#   $1 = environment label (default: "oci-production", e.g. "oci-staging")
+#   $1 = environment label (default: "oci-production")
 oci_setup_nr_log_forwarding() {
   local env_label="${1:-oci-production}"
   local logging_dir="/etc/newrelic-infra/logging.d"
@@ -372,13 +380,12 @@ print(f"{key}={shlex.quote(value)}")
 # Standard env keys written for docker-compose.oci.yml (issue #523).
 # Call after PUBLIC_IP / DOMAIN / DUCKDNS_* are set.
 # VAPID_* are optional (#179): only written when non-empty.
-# Staging CI maps VAPID_*_STAGING secrets; production maps VAPID_* secrets.
 # X_PROFILE_URL / DISCORD_INVITE_URL are optional (#572): frontend dart-defines.
 oci_write_oci_stack_env() {
   local dir="$1"
   oci_write_compose_env "$dir" \
     DB_PASSWORD PUBLIC_IP DOMAIN GIT_HASH IMAGE_TAG \
-    DUCKDNS_TOKEN DUCKDNS_SUBDOMAIN \
+    STAGING_DOMAIN DUCKDNS_TOKEN DUCKDNS_SUBDOMAIN DUCKDNS_SUBDOMAINS \
     VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY VAPID_SUBJECT \
     X_PROFILE_URL DISCORD_INVITE_URL
 }

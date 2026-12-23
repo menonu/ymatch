@@ -1,6 +1,6 @@
 # Deploying ymatch to Oracle Cloud Infrastructure (OCI) — Always Free Tier
 
-This guide deploys the complete ymatch stack (Flutter web frontend, Rust/Axum backend, PostgreSQL) on OCI ARM Ampere A1 instances using the Always Free tier. Production and staging run on **separate VMs** (`ymatch-arm-v2` and `ymatch-arm-staging`) but use an **identical stack** — the same `docker-compose.oci.yml`, the same `Caddyfile.oci`, and the same container names — differing only by VM host and DB password. See issue #209 for the rationale.
+This guide deploys the complete ymatch stack (Flutter web frontend, Rust/Axum backend, PostgreSQL) on one OCI ARM Ampere A1 instance using the Always Free tier. Production is always on; staging runs on the same VM on demand, as a separate Compose project. See [ADR 0019](../explanation/adr/0019-single-instance-on-demand-staging.md).
 
 ## Architecture
 
@@ -17,12 +17,12 @@ Internet → Caddy (443/80, auto-SSL)
                               PostgreSQL (port 5432)
 ```
 
-This stack runs identically on each VM. Public hostnames come from **GitHub Actions repository variables** (not hard-coded in workflows):
+Public hostnames come from **GitHub Actions repository variables** (not hard-coded in workflows):
 
 | Environment | Instance | OCPUs / Memory | Public FQDN (repo variable) | Deploy workflow |
 |-------------|----------|----------------|-----------------------------|-----------------|
 | Production | `ymatch-arm-v2` | 2 / 12 GB | `OCI_DOMAIN` | `deploy-oci.yml` |
-| Staging | `ymatch-arm-staging` | 1 / 4 GB | `OCI_DOMAIN_STAGING` | `deploy-oci-staging.yml` |
+| Staging | `ymatch-arm-v2` (on demand) | capped at 1.25 / 1.1 GB | `OCI_DOMAIN_STAGING` | `deploy-oci-staging.yml` |
 
 Legacy `https://<ip>.nip.io` serves a **one-shot session migration page** (`caddy/migrate-session.html`, issue #527): it reads the guest UUID from the old origin’s `localStorage` and navigates to `https://$DOMAIN/?restore_uuid=…` so the Flutter app can call the existing restore path. Without a saved UUID it still lands on the new site welcome screen. After a soak period this can be simplified back to a permanent redirect only.
 
@@ -38,15 +38,15 @@ Legacy `https://<ip>.nip.io` serves a **one-shot session migration page** (`cadd
 
 | Resource | Free Tier Limit | Our Usage | Status |
 |----------|----------------|-----------|--------|
-| A1 Flex ARM (OCPUs) | 4 OCPUs total | 3 OCPUs (prod 2 + staging 1) | ✅ FREE |
-| A1 Flex ARM (Memory) | 24 GB total | 16 GB (prod 12 + staging 4) | ✅ FREE |
-| Boot Volume | 200 GB total | 100 GB (50 GB × 2) | ✅ FREE |
+| A1 Flex ARM (OCPUs) | 2 OCPUs total | 2 OCPUs | ✅ FREE |
+| A1 Flex ARM (Memory) | 12 GB total | 12 GB | ✅ FREE |
+| Boot Volume | 200 GB total | 50 GB | ✅ FREE |
 | Object Storage | 20 GB total | DB backups (`ymatch-db-backups`) + tfstate | ✅ FREE |
-| Public IPv4 | 2 included (no charge) | 2 IPs | ✅ FREE |
+| Public IPv4 | 2 included (no charge) | 1 IP | ✅ FREE |
 | Outbound Data | 10 TB/month | Minimal | ✅ FREE |
 | VCN, Subnet, IGW | No charge | — | ✅ FREE |
 
-> **Note**: OCI Always Free ARM resources are shared across your tenancy (4 OCPUs / 24 GB total across all A1 instances). The retired `ymatch-arm` (v1) instance was destroyed to make room for the staging VM. Adjust `instance_ocpus` / `instance_memory_gb` (production) and `staging_instance_ocpus` / `staging_instance_memory_gb` (staging) in Terraform variables, keeping the combined total within the free-tier limits.
+> **Note**: The A1 quota is shared across the tenancy and was reduced from 4 OCPUs / 24 GB to 2 OCPUs / 12 GB in 2026. Production uses all of it, so do not add a second A1 instance.
 
 ## Prerequisites
 
@@ -85,8 +85,8 @@ ssh_public_key   = "ssh-ed25519 AAAA..."
 db_password      = "YourSecureDatabasePassword"
 
 # Optional: Adjust instance size (defaults: 2 OCPUs, 12 GB)
-# instance_ocpus      = 4
-# instance_memory_gb  = 24
+# instance_ocpus      = 2
+# instance_memory_gb  = 12
 # boot_volume_size_gb = 100
 EOF
 ```
@@ -168,6 +168,34 @@ docker compose --env-file .env -f docker-compose.oci.yml up -d --no-build backen
 This does not revert database migrations. If the newer version added one, the
 older backend may refuse to start; roll forward instead.
 
+### Staging (on demand)
+
+```bash
+# Build a branch or tag and start staging with it
+gh workflow run deploy-oci-staging.yml --ref <branch-or-tag> -f action=start
+
+# Stop it when you are done
+gh workflow run deploy-oci-staging.yml -f action=stop
+```
+
+Staging is not deployed on merge. It is stopped every day at 17:30 UTC
+(02:30 JST) and does not come back after a reboot. Stopping keeps its database
+and uploads; the hostname returns 503 while it is stopped.
+
+**Switching between refs with different migrations.** The database is kept, so
+after running a branch that adds a migration, a ref without it (such as `main`)
+cannot start: the workflow fails with a migration error. Reset staging's data,
+then start again. On the VM:
+
+```bash
+docker compose -p ymatch-staging down --volumes   # -p is required
+```
+
+Do not start staging while the weekly **OS Update** workflow runs (Mon 19:30
+UTC): a Docker upgrade or reboot would interrupt it.
+
+### Building on the VM
+
 The scripts below build **on the VM** and are a fallback for when Actions is
 unavailable. They tag their images `:local`.
 
@@ -193,8 +221,25 @@ boot volume; that pattern is what filled the disk.
 
 ```bash
 cd ~/ymatch && ./scripts/oci_deploy_production.sh   # production
-# cd ~/ymatch && ./scripts/oci_deploy_staging.sh    # staging
 ```
+
+## Moving Staging onto the Production VM (one-time, #605)
+
+The old staging VM keeps claiming the staging DNS name through its DuckDNS
+sidecar, so stop it before production takes the name over.
+
+1. Export anything you need from the old staging database.
+2. On the old staging VM: `docker compose --profile ddns -f docker-compose.oci.yml down`.
+3. Deploy production (`deploy-oci.yml`). This creates the `ymatch_edge` network,
+   adds the staging route to Caddy, and moves the staging DNS record to this VM.
+4. Run `task tf:newrelic:plan` and `task tf:newrelic:apply`, so that the
+   container-count alert ignores staging containers.
+5. Check production, then start staging (`action=start`) and check it.
+6. Remove `ssh_public_key_staging`, `nr_display_name_staging` and
+   `staging_instance_*` from `terraform.tfvars`, and run `task tf:oci:plan`. It
+   must destroy **only** `oci_core_instance.ymatch_staging` (and replace the
+   DuckDNS `null_resource`). Then apply. This deletes the old VM and its disk.
+7. Delete the unused secrets `OCI_STAGING_VM_HOST` and `OCI_STAGING_SSH_PRIVATE_KEY`.
 
 ## Management
 
@@ -251,12 +296,12 @@ docker system df
 
 ### OS Package & Security Updates
 
-Both VMs are patched by two layers (issue #592):
+The VM is patched by two layers (issue #592):
 
 | Layer | When | What | Reboot |
 |-------|------|------|--------|
 | `unattended-upgrades` (on host) | Daily (`apt-daily-upgrade.timer`) | Ubuntu security + ESM pockets only; Docker Engine / containerd **blacklisted** so `dockerd` never restarts unattended | Never |
-| **OS Update** workflow (`.github/workflows/os-update.yml`) | Weekly, Mon 19:30 UTC (Tue 04:30 JST) | `apt-get full-upgrade` incl. Docker, autoremove; staging first, production only if staging is healthy afterwards | Only if `/var/run/reboot-required` |
+| **OS Update** workflow (`.github/workflows/os-update.yml`) | Weekly, Mon 19:30 UTC (Tue 04:30 JST) | `apt-get full-upgrade` incl. Docker, autoremove | Only if `/var/run/reboot-required` |
 
 Both layers run `scripts/oci_os_update.sh`, which the workflow pipes to the VM
 over SSH (`sudo bash -s`), so the host never runs a stale checkout. Every
@@ -271,24 +316,25 @@ upgrade happens.
 **Manual run:** Actions → **OS Update** → *Run workflow*, or:
 
 ```bash
-# Dry run: list pending upgrades on both hosts (only refreshes package lists)
-gh workflow run os-update.yml -f target=both -f mode=check -f reboot=never
+# Dry run: list pending upgrades (only refreshes package lists)
+gh workflow run os-update.yml -f mode=check -f reboot=never
 
-# Urgent security fix on staging, then production
-gh workflow run os-update.yml -f target=staging -f mode=security -f reboot=if-required
-gh workflow run os-update.yml -f target=production -f mode=security -f reboot=if-required
+# Urgent security fix
+gh workflow run os-update.yml -f mode=security -f reboot=if-required
 ```
 
 | Input | Values | Default |
 |-------|--------|---------|
-| `target` | `both` · `staging` · `production` | `both` |
 | `mode` | `check` (read-only except refreshing package lists) · `security` · `full` | `full` |
 | `reboot` | `if-required` · `never` · `always` | `if-required` |
 
-The job summary lists pending packages and reboot status. Each host posts an
+There is no separate machine to try upgrades on first. A running staging stack
+is stopped by a reboot or a Docker upgrade; start it again if you need it.
+
+The job summary lists pending packages and reboot status. The run posts an
 `OsUpdate` event to New Relic, and failures alert Discord through
-`notify-main-failure.yml`. Each job joins its host's deploy concurrency group
-(`deploy-staging` / `deploy-production`), so it never overlaps a deploy. It
+`notify-main-failure.yml`. The job joins the
+`deploy-production` concurrency group, so it never overlaps a production deploy. It
 waits instead. One caveat: GitHub keeps only one *pending* run per group, and
 a newer run replaces it. A deploy queued behind a running deploy can be
 displaced by an OS update, and a queued OS update can be displaced by a deploy.
@@ -308,17 +354,15 @@ cat /var/run/reboot-required 2>/dev/null || echo "no reboot pending"
 > and future Vault are different stores — see
 > [Secret Management](../explanation/secret_management.md) (#530).
 
-CI/CD workflows (`.github/workflows/deploy-oci.yml` for production and `deploy-oci-staging.yml` for staging) read several OCI-related values from GitHub Secrets. Production and staging now target **separate VMs**, so each has its own host and SSH-key secrets. You must update these whenever the underlying credential changes — most commonly when a VM is recreated and gets a new public IP.
+CI/CD workflows (`.github/workflows/deploy-oci.yml` for production and `deploy-oci-staging.yml` for staging) read several OCI-related values from GitHub Secrets. Both target the same VM and share its host and SSH-key secrets. You must update these whenever the underlying credential changes — most commonly when a VM is recreated and gets a new public IP.
 
 ### Secrets Reference
 
 | Name | Kind | Used by | When to update |
 |------|------|---------|----------------|
-| `OCI_VM_HOST` | secret | `deploy-oci.yml`, `db-backup.yml` (production) | **Every time the production VM's public IP changes** (recreates via Terraform). May be the raw IP or the same FQDN as `OCI_DOMAIN` once DNS is live. |
-| `OCI_SSH_PRIVATE_KEY` | secret | `deploy-oci.yml`, `db-backup.yml` (production) | When the production SSH key pair is rotated |
+| `OCI_VM_HOST` | secret | `deploy-oci.yml`, `deploy-oci-staging.yml`, `os-update.yml`, `db-backup.yml` | **Every time the production VM's public IP changes** (recreates via Terraform). May be the raw IP or the same FQDN as `OCI_DOMAIN` once DNS is live. |
+| `OCI_SSH_PRIVATE_KEY` | secret | `deploy-oci.yml`, `deploy-oci-staging.yml`, `os-update.yml`, `db-backup.yml` | When the production SSH key pair is rotated |
 | `OCI_DB_PASSWORD` | secret | `deploy-oci.yml` (production) | When the production database password changes |
-| `OCI_STAGING_VM_HOST` | secret | `deploy-oci-staging.yml` (staging) | **Every time the staging VM's public IP changes**. May be IP or the same FQDN as `OCI_DOMAIN_STAGING`. |
-| `OCI_STAGING_SSH_PRIVATE_KEY` | secret | `deploy-oci-staging.yml` (staging) | When the staging SSH key pair is rotated |
 | `OCI_STAGING_DB_PASSWORD` | secret | `deploy-oci-staging.yml` (staging) | When the staging database password changes |
 | `VAPID_PUBLIC_KEY` | secret | `deploy-oci.yml` → host `VAPID_PUBLIC_KEY` | When production Web Push keys rotate (#179) |
 | `VAPID_PRIVATE_KEY` | secret | `deploy-oci.yml` → host `VAPID_PRIVATE_KEY` | Same pair as public; **server-only** |
@@ -326,11 +370,11 @@ CI/CD workflows (`.github/workflows/deploy-oci.yml` for production and `deploy-o
 | `VAPID_PUBLIC_KEY_STAGING` | secret | `deploy-oci-staging.yml` → host `VAPID_PUBLIC_KEY` | When staging Web Push application-server keys rotate (#179) |
 | `VAPID_PRIVATE_KEY_STAGING` | secret | `deploy-oci-staging.yml` → host `VAPID_PRIVATE_KEY` | Same pair as public; **server-only** |
 | `VAPID_SUBJECT_STAGING` | secret | `deploy-oci-staging.yml` → host `VAPID_SUBJECT` | Contact URI (`mailto:` or `https:`); optional but recommended |
-| `DUCKDNS_TOKEN` | secret | `deploy-oci.yml`, `deploy-oci-staging.yml` | When the DuckDNS account token is rotated (issue #523) |
+| `DUCKDNS_TOKEN` | secret | `deploy-oci.yml` | When the DuckDNS account token is rotated (issue #523) |
 | `X_PROFILE_URL` | secret | `deploy-oci.yml`, `deploy-oci-staging.yml` → frontend `--dart-define` | When the official X profile URL changes (#572). Public once baked into `main.dart.js`. |
 | `DISCORD_INVITE_URL` | secret | `deploy-oci.yml`, `deploy-oci-staging.yml` → frontend `--dart-define` | When the Discord invite is rotated (#572). Public once baked into `main.dart.js`. |
 | `OCI_DOMAIN` | **variable** | `deploy-oci.yml` | When the production public FQDN changes (e.g. `app.example.duckdns.org`) |
-| `OCI_DOMAIN_STAGING` | **variable** | `deploy-oci-staging.yml` | When the staging public FQDN changes |
+| `OCI_DOMAIN_STAGING` | **variable** | `deploy-oci-staging.yml`, `deploy-oci.yml` (Caddy route) | When the staging public FQDN changes |
 | `OCI_CLI_USER` | `db-backup.yml` | When the least-privilege `ymatch-db-backup` user changes |
 | `OCI_CLI_TENANCY` | `db-backup.yml` | When the tenancy OCID changes (rare) |
 | `OCI_CLI_FINGERPRINT` | `db-backup.yml` | When the backup user’s API key is rotated |
@@ -353,8 +397,6 @@ cat > /tmp/oci-secrets.env <<'EOF'
 OCI_VM_HOST=<redacted>
 OCI_SSH_PRIVATE_KEY=/home/you/.ssh/oci_ymatch_v2
 OCI_DB_PASSWORD=ymatch_oci_prod_2026
-OCI_STAGING_VM_HOST=<redacted>
-OCI_STAGING_SSH_PRIVATE_KEY=/home/you/.ssh/oci_ymatch_staging
 OCI_STAGING_DB_PASSWORD=ymatch_oci_staging_2026
 EOF
 
@@ -369,8 +411,6 @@ gh auth status > /dev/null || { echo "Run 'gh auth login' first"; exit 1; }
 gh secret set OCI_VM_HOST --body "$OCI_VM_HOST"
 gh secret set OCI_SSH_PRIVATE_KEY < "$OCI_SSH_PRIVATE_KEY"
 gh secret set OCI_DB_PASSWORD --body "$OCI_DB_PASSWORD"
-gh secret set OCI_STAGING_VM_HOST --body "$OCI_STAGING_VM_HOST"
-gh secret set OCI_STAGING_SSH_PRIVATE_KEY < "$OCI_STAGING_SSH_PRIVATE_KEY"
 gh secret set OCI_STAGING_DB_PASSWORD --body "$OCI_STAGING_DB_PASSWORD"
 
 # Web Push VAPID (#179) — URL-safe base64 keys from
@@ -396,7 +436,6 @@ For a **single-value update** (the most common case after a VM recreate):
 ```bash
 # Just the new IP — only the relevant host secret changes in a typical recreate
 gh secret set OCI_VM_HOST --body "<redacted>"          # production
-gh secret set OCI_STAGING_VM_HOST --body "<redacted>"  # staging
 
 # Verify (the value is not echoed, only the metadata)
 gh secret list
@@ -411,13 +450,12 @@ With DuckDNS (issue #523):
 1. `task tf:oci:apply` (or `terraform apply`) runs `null_resource.duckdns_*` and updates the A record to the new IP (requires `duckdns_domain` / `duckdns_domain_staging` in `terraform.tfvars` + `TF_VAR_duckdns_token`).
 2. The optional `linuxserver/duckdns` sidecar (compose profile `ddns`) also keeps the A record fresh after deploy.
    Deploy scripts do **not** call the DuckDNS API themselves, so a DuckDNS outage never blocks a release (issue #586).
-3. If `OCI_VM_HOST` / `OCI_STAGING_VM_HOST` still stores the **raw IP**, update it after apply. Prefer storing the same FQDN as `OCI_DOMAIN` / `OCI_DOMAIN_STAGING` so SSH targets stay stable.
+3. If `OCI_VM_HOST` still stores the **raw IP**, update it after apply. Prefer storing the same FQDN as `OCI_DOMAIN` so SSH targets stay stable.
 
 ```bash
 # After terraform apply, confirm DNS + IPs
 cd terraform/oci
 terraform output instance_v2_public_ip            # production
-terraform output instance_staging_public_ip       # staging
 terraform output app_url                          # https://$OCI_DOMAIN when configured
 dig +short "$(gh variable get OCI_DOMAIN)"
 
@@ -427,10 +465,9 @@ gh variable set OCI_DOMAIN_STAGING --body "YOUR_STAGING_FQDN"
 
 # Only needed if secrets still hold the raw IP (not the DuckDNS hostname)
 gh secret set OCI_VM_HOST --body "<redacted>"          # production
-gh secret set OCI_STAGING_VM_HOST --body "<redacted>"  # staging
 ```
 
-The SSH key secrets do **not** need to change on a recreate if the Terraform `ssh_public_key_v2` / `ssh_public_key_staging` variables are unchanged — the new instance is provisioned with the same public key.
+The SSH key secrets do **not** need to change on a recreate if the Terraform `ssh_public_key_v2` variable is unchanged — the new instance is provisioned with the same public key.
 
 > **Future work**: A `scripts/update_oci_secrets.sh` helper was discussed (issue #139) but rejected in favor of documenting the manual procedure. The `gh secret set` invocation is short enough that a wrapper script adds little value, and the manual flow keeps the operation visible.
 
@@ -525,8 +562,7 @@ Use targeted destroy for VMs/network if you intend to keep dumps:
 cd terraform/oci
 # Example — adjust targets to the resources you intend to remove
 terraform destroy \
-  -target=oci_core_instance.ymatch_v2 \
-  -target=oci_core_instance.ymatch_staging
+  -target=oci_core_instance.ymatch_v2
 ```
 
 ### 3. Intentionally retire the backup bucket

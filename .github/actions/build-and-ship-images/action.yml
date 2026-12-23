@@ -11,6 +11,11 @@ inputs:
   tag:
     description: Image tag (full commit SHA)
     required: true
+  image-prefix:
+    description: >
+      Image name prefix. Must differ per environment: both load into the same
+      Docker, and the frontend image contains its public URL.
+    required: true
   domain:
     description: Public app FQDN, baked into the frontend as its API base URL
     required: true
@@ -54,15 +59,17 @@ runs:
       shell: bash
       env:
         TAG: ${{ inputs.tag }}
+        PREFIX: ${{ inputs.image-prefix }}
       run: |
         docker build -f backend.Dockerfile.prod \
           --build-arg GIT_HASH="$(git rev-parse --short=7 HEAD)" \
-          -t "ymatch-backend:$TAG" .
+          -t "$PREFIX-backend:$TAG" .
 
     - name: Build frontend image
       shell: bash
       env:
         TAG: ${{ inputs.tag }}
+        PREFIX: ${{ inputs.image-prefix }}
         DOMAIN: ${{ inputs.domain }}
         X_PROFILE_URL: ${{ inputs.x-profile-url }}
         DISCORD_INVITE_URL: ${{ inputs.discord-invite-url }}
@@ -72,15 +79,16 @@ runs:
           --build-arg GIT_HASH="$(git rev-parse --short=7 HEAD)" \
           --build-arg X_PROFILE_URL="$X_PROFILE_URL" \
           --build-arg DISCORD_INVITE_URL="$DISCORD_INVITE_URL" \
-          -t "ymatch-frontend:$TAG" .
+          -t "$PREFIX-frontend:$TAG" .
 
     - name: Ship images to the VM
       shell: bash
       env:
         HOST: ${{ inputs.host }}
         TAG: ${{ inputs.tag }}
+        PREFIX: ${{ inputs.image-prefix }}
       run: |
         set -euo pipefail
-        docker save "ymatch-backend:$TAG" "ymatch-frontend:$TAG" | gzip -1 \
+        docker save "$PREFIX-backend:$TAG" "$PREFIX-frontend:$TAG" | gzip -1 \
           | ssh -i ~/.ssh/oci_key -o ServerAliveInterval=30 "ubuntu@$HOST" \
               "bash -c 'set -o pipefail; gunzip | docker load'"

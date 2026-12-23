@@ -1,6 +1,7 @@
 # Caddy reverse proxy for OCI deployment (issue #523)
 #
-# Primary site: {$DOMAIN}  — public FQDN from env / GitHub var OCI_DOMAIN(_STAGING)
+# Primary site: {$DOMAIN}  — public FQDN from env / GitHub var OCI_DOMAIN
+# Staging site: {$STAGING_SITE} — on-demand staging stack on the same VM (#605)
 # Legacy site:  {$PUBLIC_IP}.nip.io — one-shot session migration page (#527), then JS
 #               navigates to {$DOMAIN} (with restore_uuid when localStorage has a guest UUID)
 #
@@ -20,6 +21,22 @@
 	# Everything else → frontend
 	handle {
 		reverse_proxy frontend:80
+	}
+}
+
+# Staging (docker-compose.staging.yml). The upstreams exist only while staging
+# is running; otherwise requests end in handle_errors.
+{$STAGING_SITE} {
+	@backend path /api/* /uploads/*
+	handle @backend {
+		reverse_proxy staging-backend:3000
+	}
+	handle {
+		reverse_proxy staging-frontend:80
+	}
+	handle_errors {
+		header Retry-After "3600"
+		respond "Staging is not running." 503
 	}
 }
 

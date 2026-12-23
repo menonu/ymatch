@@ -1,7 +1,6 @@
 #!/bin/bash
 # Deploy ymatch to an OCI ARM instance (the full stack for whichever VM this
-# runs on — production or staging, which now use identical stacks on separate
-# VMs; see issue #209). Prefer oci_deploy_production.sh / oci_deploy_staging.sh
+# runs on). Prefer oci_deploy_production.sh
 # with DOMAIN set from the matching GitHub variable (issue #523).
 # Run this ON the OCI VM after SSH-ing in
 #

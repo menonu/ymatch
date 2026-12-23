@@ -1,44 +1,55 @@
 name: Deploy to OCI (Staging)
 
+# On-demand staging on the production VM (#605, ADR 0019).
+#   Start: gh workflow run deploy-oci-staging.yml --ref <branch or tag> -f action=start
+#   Stop:  gh workflow run deploy-oci-staging.yml -f action=stop
+#
+# Never add workflow_run / pull_request triggers: the start job runs code from
+# the deployed commit with the production host's SSH key on disk.
+
 on:
-  workflow_run:
-    workflows: ["CI"]
-    types: [completed]
-    branches: [main]
   workflow_dispatch:
+    inputs:
+      action:
+        description: 'start = build the selected ref and run it; stop = remove the containers, keep the data'
+        required: true
+        default: 'start'
+        type: choice
+        options:
+          - start
+          - stop
+  schedule:
+    # Daily 17:30 UTC (02:30 JST): stop staging if it was left running.
+    - cron: '30 17 * * *'
 
 concurrency:
   group: deploy-staging
   cancel-in-progress: false
 
+permissions:
+  contents: read
+  packages: read # mirrored base images on GHCR
+
 jobs:
-  deploy:
+  start:
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'start'
     # arm64: app images are built here for the Ampere A1 VM (#603).
     runs-on: ubuntu-24.04-arm
-    # This job runs code from the deployed commit with the SSH key on disk, so
-    # it must never follow a pull_request run: a fork's own `main` branch also
-    # reports head_branch == 'main'.
-    if: >
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event == 'push' &&
-       github.event.workflow_run.head_repository.full_name == github.repository &&
-       github.event.workflow_run.head_branch == 'main')
     timeout-minutes: 60
-    permissions:
-      contents: read
-      packages: read # mirrored base images on GHCR
     env:
-      # The commit CI validated, not whatever main points at by now.
-      DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      DEPLOY_SHA: ${{ github.sha }}
+      HOST: ${{ secrets.OCI_VM_HOST }}
+      DOMAIN: ${{ vars.OCI_DOMAIN_STAGING }}
 
     steps:
       - name: Setup SSH
+        env:
+          SSH_KEY: ${{ secrets.OCI_SSH_PRIVATE_KEY }}
         run: |
           mkdir -p ~/.ssh
-          echo "${{ secrets.OCI_STAGING_SSH_PRIVATE_KEY }}" > ~/.ssh/oci_key
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/oci_key
           chmod 600 ~/.ssh/oci_key
-          ssh-keyscan -H ${{ secrets.OCI_STAGING_VM_HOST }} >> ~/.ssh/known_hosts 2>/dev/null
+          ssh-keyscan -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
 
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -48,153 +59,88 @@ jobs:
       - name: Build and ship images
         uses: ./.github/actions/build-and-ship-images
         with:
-          host: ${{ secrets.OCI_STAGING_VM_HOST }}
+          host: ${{ secrets.OCI_VM_HOST }}
           tag: ${{ env.DEPLOY_SHA }}
+          image-prefix: ymatch-staging
           domain: ${{ vars.OCI_DOMAIN_STAGING }}
           x-profile-url: ${{ secrets.X_PROFILE_URL }}
           discord-invite-url: ${{ secrets.DISCORD_INVITE_URL }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Sync repo to VM
+      - name: Start staging
         env:
-          HOST: ${{ secrets.OCI_STAGING_VM_HOST }}
-        run: |
-          ssh -i ~/.ssh/oci_key ubuntu@$HOST bash -s <<'SYNC_SCRIPT'
-          set -euo pipefail
-          REPO_DIR="$HOME/ymatch"
-          REPO_URL="https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/menonu/ymatch.git"
-          # The exact commit the images were built from.
-          REF="${{ env.DEPLOY_SHA }}"
-
-          if [ -d "$REPO_DIR/.git" ]; then
-            echo "=== Repo already a git working tree, updating remote URL and pulling $REF ==="
-            cd "$REPO_DIR"
-            # Update the origin URL to use the current GITHUB_TOKEN (rotates
-            # per workflow run, so the previous run's token is invalid).
-            git remote set-url origin "$REPO_URL"
-            git fetch origin "$REF"
-            git reset --hard FETCH_HEAD
-          else
-            echo "=== Cloning repo (ref=$REF) via GH_TOKEN ==="
-            rm -rf "$REPO_DIR"
-            git clone "$REPO_URL" "$REPO_DIR"
-            cd "$REPO_DIR"
-            # Stay on a branch: the manual scripts run `git pull`.
-            git checkout -B main "$REF"
-          fi
-          SYNC_SCRIPT
-
-      - name: Deploy to Staging
-        env:
-          HOST: ${{ secrets.OCI_STAGING_VM_HOST }}
-          # Non-secret FQDN from repo Variables (Settings → Secrets and variables → Actions → Variables).
-          DOMAIN: ${{ vars.OCI_DOMAIN_STAGING }}
-          DUCKDNS_TOKEN: ${{ secrets.DUCKDNS_TOKEN }}
           DB_PASSWORD: ${{ secrets.OCI_STAGING_DB_PASSWORD }}
-          # Web Push + VAPID (#179 / ADR 0015). Map staging-suffixed secrets →
-          # unsuffixed process env names used by docker-compose.oci.yml.
           VAPID_PUBLIC_KEY: ${{ secrets.VAPID_PUBLIC_KEY_STAGING }}
           VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY_STAGING }}
           VAPID_SUBJECT: ${{ secrets.VAPID_SUBJECT_STAGING }}
-          # Community card destinations (#572). Same secrets as production.
-          X_PROFILE_URL: ${{ secrets.X_PROFILE_URL }}
-          DISCORD_INVITE_URL: ${{ secrets.DISCORD_INVITE_URL }}
         run: |
-          if [ -z "$DOMAIN" ]; then
-            echo "❌ Repository variable OCI_DOMAIN_STAGING is not set (public app FQDN)."
-            exit 1
-          fi
-          if [ -z "$DUCKDNS_TOKEN" ]; then
-            echo "❌ Secret DUCKDNS_TOKEN is not set."
-            exit 1
-          fi
-          if [ -n "${VAPID_PRIVATE_KEY:-}" ] && [ -n "${VAPID_PUBLIC_KEY:-}" ]; then
-            echo "Web Push: VAPID secrets present for staging"
-          else
-            echo "⚠️ Web Push: VAPID_*_STAGING secrets missing or empty; push will be no-op"
-          fi
-          if [ -n "${X_PROFILE_URL:-}" ] && [ -n "${DISCORD_INVITE_URL:-}" ]; then
-            echo "Community: X_PROFILE_URL and DISCORD_INVITE_URL present"
-          else
-            echo "⚠️ Community: X_PROFILE_URL / DISCORD_INVITE_URL missing or empty; that icon will be hidden"
-          fi
-          # Shell-safe remote env (printf %q) so secrets with special chars do not break.
-          # VAPID_* may be empty (optional); still pass so host .env is refreshed.
-          REMOTE_ENV="$(printf 'IMAGE_TAG=%q DOMAIN=%q DUCKDNS_TOKEN=%q DB_PASSWORD=%q VAPID_PUBLIC_KEY=%q VAPID_PRIVATE_KEY=%q VAPID_SUBJECT=%q X_PROFILE_URL=%q DISCORD_INVITE_URL=%q' \
-            "$DEPLOY_SHA" "$DOMAIN" "$DUCKDNS_TOKEN" "$DB_PASSWORD" \
-            "${VAPID_PUBLIC_KEY:-}" "${VAPID_PRIVATE_KEY:-}" "${VAPID_SUBJECT:-}" \
-            "${X_PROFILE_URL:-}" "${DISCORD_INVITE_URL:-}")"
-          # shellcheck disable=SC2029
-          ssh -i ~/.ssh/oci_key "ubuntu@${HOST}" "env ${REMOTE_ENV} bash -s" <<'DEPLOY_SCRIPT'
           set -euo pipefail
-          cd ~/ymatch
+          SSH=(ssh -i ~/.ssh/oci_key "ubuntu@$HOST")
+          # Only these files are needed; production's checkout is not touched.
+          tar -cz docker-compose.staging.yml scripts/oci_staging.sh scripts/oci_deploy_common.sh \
+            | "${SSH[@]}" 'mkdir -p ~/ymatch-staging && tar -xz -C ~/ymatch-staging'
+          # Secrets go over stdin, not the remote command line.
+          {
+            printf 'export IMAGE_TAG=%q DB_PASSWORD=%q VAPID_PUBLIC_KEY=%q VAPID_PRIVATE_KEY=%q VAPID_SUBJECT=%q\n' \
+              "$DEPLOY_SHA" "$DB_PASSWORD" "$VAPID_PUBLIC_KEY" "$VAPID_PRIVATE_KEY" "$VAPID_SUBJECT"
+            echo '"$HOME/ymatch-staging/scripts/oci_staging.sh" up </dev/null'
+          } | "${SSH[@]}" bash -s
 
-          # DOMAIN / DUCKDNS_TOKEN / DB_PASSWORD / VAPID_* injected via ssh env.
-          ./scripts/oci_deploy_staging.sh
-
-          echo "=== Running staging migrations ==="
-          docker exec ymatch_backend ymatch_backend migrate 2>/dev/null || true
-          DEPLOY_SCRIPT
-
-      - name: Health check (Staging)
-        env:
-          # Primary hostname from repo variable OCI_DOMAIN_STAGING (issue #523).
-          DOMAIN: ${{ vars.OCI_DOMAIN_STAGING }}
-          # Presence-only checks (values are masked); used to require 200 when configured.
-          VAPID_PUBLIC_KEY: ${{ secrets.VAPID_PUBLIC_KEY_STAGING }}
-          VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY_STAGING }}
+      - name: Health check
         run: |
-          if [ -z "$DOMAIN" ]; then
-            echo "❌ Repository variable OCI_DOMAIN_STAGING is not set."
-            exit 1
-          fi
-          APP_URL="https://${DOMAIN}"
-          for i in $(seq 1 12); do
-            STATUS=$(curl -sk -o /dev/null -w "%{http_code}" "${APP_URL}/api/v1/system/status" || true)
-            if [ "$STATUS" = "200" ]; then
-              echo "✅ Staging backend healthy (attempt $i)"
-              break
-            fi
-            echo "⏳ Waiting for staging backend... (attempt $i, status: $STATUS)"
-            sleep 5
-          done
-
-          FRONTEND=$(curl -sk -o /dev/null -w "%{http_code}" "${APP_URL}/" || true)
-          if [ "$FRONTEND" = "200" ]; then
-            echo "✅ Staging frontend healthy"
-          else
-            echo "⚠️ Staging frontend returned $FRONTEND"
-          fi
-
-          # Web Push public key (#179). If both staging secrets are set, expect 200.
-          VAPID_STATUS=$(curl -sk -o /dev/null -w "%{http_code}" "${APP_URL}/api/v1/push/vapid-public-key" || true)
-          if [ -n "${VAPID_PUBLIC_KEY:-}" ] && [ -n "${VAPID_PRIVATE_KEY:-}" ]; then
-            if [ "$VAPID_STATUS" = "200" ]; then
-              echo "✅ Staging VAPID public key endpoint OK"
-            else
-              echo "❌ Staging VAPID secrets are set but public-key endpoint returned $VAPID_STATUS"
+          for path in /api/v1/system/status /; do
+            STATUS=""
+            for i in $(seq 1 12); do
+              STATUS=$(curl -s -m 10 -o /dev/null -w '%{http_code}' "https://${DOMAIN}${path}" || true)
+              [ "$STATUS" = "200" ] && break
+              echo "⏳ ${path}: attempt $i, status $STATUS"
+              sleep 5
+            done
+            if [ "$STATUS" != "200" ]; then
+              echo "::error::staging ${path} returned $STATUS"
               exit 1
             fi
-          elif [ "$VAPID_STATUS" = "404" ]; then
-            echo "ℹ️ Staging VAPID not configured (404; push no-op)"
-          else
-            echo "⚠️ Staging VAPID public key endpoint returned $VAPID_STATUS"
-          fi
+            echo "✅ ${path}"
+          done
+          echo "Staging is running at https://${DOMAIN}. Stop it when you are done (action=stop)." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Report to New Relic
         if: always()
+        env:
+          ACCOUNT_ID: ${{ secrets.NEW_RELIC_ACCOUNT_ID }}
+          LICENSE_KEY: ${{ secrets.NEW_RELIC_LICENSE_KEY }}
+          STATUS: ${{ job.status }}
+          BRANCH: ${{ github.ref_name }}
         run: |
-          curl -s -X POST "https://insights-collector.newrelic.com/v1/accounts/${{ secrets.NEW_RELIC_ACCOUNT_ID }}/events" \
-            -H "Api-Key: ${{ secrets.NEW_RELIC_LICENSE_KEY }}" \
-            -H "Content-Type: application/json" \
-            -d "[{
-              \"eventType\": \"Deployment\",
-              \"status\": \"${{ job.status }}\",
-              \"trigger\": \"${{ github.event_name }}\",
-              \"commitSha\": \"${{ github.event.workflow_run.head_sha || github.sha }}\",
-              \"branch\": \"main\",
-              \"target\": \"oci-staging\"
-            }]" || true
+          jq -n --arg status "$STATUS" --arg sha "$DEPLOY_SHA" --arg branch "$BRANCH" \
+            '[{eventType: "Deployment", status: $status, trigger: "workflow_dispatch",
+               commitSha: $sha, branch: $branch, target: "oci-staging"}]' \
+            | curl -s -X POST "https://insights-collector.newrelic.com/v1/accounts/${ACCOUNT_ID}/events" \
+                -H "Api-Key: ${LICENSE_KEY}" -H "Content-Type: application/json" -d @- || true
+
+      - name: Cleanup
+        if: always()
+        run: rm -f ~/.ssh/oci_key
+
+  stop:
+    if: github.event_name == 'schedule' || inputs.action == 'stop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      HOST: ${{ secrets.OCI_VM_HOST }}
+    steps:
+      - name: Stop staging
+        env:
+          SSH_KEY: ${{ secrets.OCI_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/oci_key
+          chmod 600 ~/.ssh/oci_key
+          ssh-keyscan -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          # Same command as `oci_staging.sh down`, without needing the script to
+          # be on the VM yet. Data volumes are kept.
+          ssh -i ~/.ssh/oci_key "ubuntu@$HOST" 'cd / && docker compose -p ymatch-staging down'
 
       - name: Cleanup
         if: always()

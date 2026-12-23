@@ -42,11 +42,12 @@ resource "null_resource" "duckdns_prod" {
   }
 }
 
+# Staging runs on the production instance (#605).
 resource "null_resource" "duckdns_staging" {
   count = local.duckdns_enabled ? 1 : 0
 
   triggers = {
-    ip     = oci_core_instance.ymatch_staging.public_ip
+    ip     = oci_core_instance.ymatch_v2.public_ip
     domain = var.duckdns_domain_staging
     script = filesha256(local.duckdns_update)
   }
@@ -55,7 +56,7 @@ resource "null_resource" "duckdns_staging" {
     environment = {
       DUCKDNS_DOMAIN = var.duckdns_domain_staging
       DUCKDNS_TOKEN  = var.duckdns_token
-      DUCKDNS_IP     = oci_core_instance.ymatch_staging.public_ip
+      DUCKDNS_IP     = oci_core_instance.ymatch_v2.public_ip
     }
     command = local.duckdns_update
   }

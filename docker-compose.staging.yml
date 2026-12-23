@@ -1,0 +1,83 @@
+# On-demand staging stack (#605, ADR 0019). Runs next to production on the same
+# VM and is started and stopped by .github/workflows/deploy-oci-staging.yml via
+# scripts/oci_staging.sh.
+#
+# Isolation rules (checked by scripts/test_oci_staging.sh):
+#   - Service names must differ from production's. Compose adds each service
+#     name as a DNS alias on every network it joins, so a second `backend` on
+#     the edge network could receive production traffic.
+#   - Only the backend and frontend join `edge`, where production's Caddy
+#     reaches them. The database stays on the private default network.
+#   - No published ports, no restart on boot, and hard CPU/memory limits.
+
+name: ymatch-staging
+
+x-staging: &staging
+  # Off after a reboot: staging runs only when someone starts it.
+  restart: "no"
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  staging-db:
+    <<: *staging
+    image: ghcr.io/menonu/ymatch/postgres:16-alpine
+    container_name: ymatch_staging_db
+    cpus: 0.5
+    mem_limit: 512m
+    environment:
+      POSTGRES_USER: ymatch_user
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD env var}
+      POSTGRES_DB: ymatch
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ymatch_user -d ymatch"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  staging-backend:
+    <<: *staging
+    image: ymatch-staging-backend:${IMAGE_TAG:?Set IMAGE_TAG env var}
+    container_name: ymatch_staging_backend
+    cpus: 0.5
+    mem_limit: 512m
+    environment:
+      DATABASE_URL: "postgres://ymatch_user:${DB_PASSWORD}@staging-db:5432/ymatch"
+      RUST_LOG: info
+      PORT: "3000"
+      IMAGE_STORAGE: local
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-}
+    volumes:
+      - uploads:/app/uploads
+    networks:
+      - default
+      - edge
+    depends_on:
+      staging-db:
+        condition: service_healthy
+
+  staging-frontend:
+    <<: *staging
+    image: ymatch-staging-frontend:${IMAGE_TAG:?Set IMAGE_TAG env var}
+    container_name: ymatch_staging_frontend
+    cpus: 0.25
+    mem_limit: 128m
+    networks:
+      - edge
+
+networks:
+  # Created by the production stack (docker-compose.oci.yml).
+  edge:
+    name: ymatch_edge
+    external: true
+
+volumes:
+  pg_data:
+  uploads:

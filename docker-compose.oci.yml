@@ -1,18 +1,16 @@
 # OCI Always Free Tier — Full Stack Deployment
 # Run on ARM Ampere A1 instance with Docker Compose.
 #
-# This single compose file is used by BOTH production and staging, each on its
-# own VM (see issue #209). The two environments are byte-identical stacks that
-# differ only by VM host, DB password, and DuckDNS subdomain (issue #523):
-#   - Production: deployed via .github/workflows/deploy-oci.yml (OCI_VM_HOST)
-#   - Staging:    deployed via .github/workflows/deploy-oci-staging.yml (OCI_STAGING_VM_HOST)
+# Production stack, deployed via .github/workflows/deploy-oci.yml (OCI_VM_HOST).
+# Staging runs next to it on demand from docker-compose.staging.yml (#605).
 #
 # Caddy serves on 80/443 with auto-SSL:
-#   - Primary:  https://{$DOMAIN}  (FQDN from env / GitHub var OCI_DOMAIN(_STAGING))
+#   - Primary:  https://{$DOMAIN}  (FQDN from env / GitHub var OCI_DOMAIN)
+#   - Staging:  https://{STAGING_DOMAIN} → staging stack, or 503 while it is stopped
 #   - Legacy:   https://{$PUBLIC_IP}.nip.io → 301 redirect to {$DOMAIN}
 #
-# Usage: prefer scripts/oci_deploy_production.sh / oci_deploy_staging.sh
-# (they prune BuildKit cache around the build — #581). Direct compose:
+# Usage: prefer scripts/oci_deploy_production.sh
+# (it prunes BuildKit cache around the build — #581). Direct compose:
 #   DOMAIN=$OCI_DOMAIN PUBLIC_IP=x.x.x.x DB_PASSWORD=xxx GIT_HASH=abc \
 #     docker compose -f docker-compose.oci.yml --profile ddns up -d
 #
@@ -66,7 +64,6 @@ services:
       PORT: "3000"
       IMAGE_STORAGE: local
       # Web Push + VAPID (ADR 0015 / #179). Optional — empty = safe no-op.
-      # Staging: VAPID_*_STAGING secrets → these names; production: VAPID_* secrets.
       VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
       VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
       VAPID_SUBJECT: ${VAPID_SUBJECT:-}
@@ -114,8 +111,12 @@ services:
       # Quote required: YAML treats bare ":" as mapping syntax.
       DOMAIN: "${DOMAIN:?Set DOMAIN env var from OCI_DOMAIN}"
       PUBLIC_IP: "${PUBLIC_IP:?Set PUBLIC_IP env var}"
+      # The http:// placeholder keeps Caddy from requesting a certificate when
+      # no staging hostname is configured.
+      STAGING_SITE: "${STAGING_DOMAIN:-http://staging.invalid}"
     networks:
       - ymatch
+      - edge
     depends_on:
       - backend
       - frontend
@@ -133,7 +134,7 @@ services:
       PGID: "1000"
       TZ: UTC
       # Not :?-required: compose interpolates all services even when profile is off.
-      SUBDOMAINS: ${DUCKDNS_SUBDOMAIN:-}
+      SUBDOMAINS: ${DUCKDNS_SUBDOMAINS:-}
       TOKEN: ${DUCKDNS_TOKEN:-}
       UPDATE_IP: ipv4
     # No ports / no app network needed — only outbound HTTPS to duckdns.org.
@@ -141,6 +142,9 @@ services:
 networks:
   ymatch:
     driver: bridge
+  # Only Caddy joins from this stack; the staging app containers attach to it.
+  edge:
+    name: ymatch_edge
 
 volumes:
   pg_data:

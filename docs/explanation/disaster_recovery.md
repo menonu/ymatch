@@ -138,6 +138,9 @@ are present.
 > validation no longer applies — redeploying `ymatch_backend` only
 > needs `DB_PASSWORD`. The "always regenerate `.env`" practice from
 > #147 is still followed.
+>
+> **Update (#605):** both environments share one VM again, but as separate
+> Compose files and projects, so neither needs the other's variables.
 
 ### 5. GitHub Actions `GITHUB_TOKEN` rotates per run
 
