@@ -15,14 +15,16 @@ impl MatchRepository {
     /// One query however many WANTs and partners there are (#607). Its cost
     /// still grows with the WANT × TRADE pairs per item.
     ///
-    /// Each step holds one kind of rule, so a rule changes in one place:
+    /// Each step holds one kind of rule:
     ///
     /// | To change | Edit |
     /// |---|---|
     /// | which merch can be matched | `matchable_merch` |
+    /// | what a match group is (ADR 0001) | `PARTITION BY` in `matchable_merch`, and the final join to `matches` |
     /// | which matches lock an item | `locked` |
+    /// | what a locked item may not do | `CASE` in `edges` |
     /// | which users / inventory rows take part | `usable` |
-    /// | what counts as supply for a WANT | `edges` |
+    /// | what counts as supply for a WANT | `edges`, and the status list in `usable` |
     /// | what makes a pair mutual | `pairs` (`HAVING`) |
     /// | which existing matches are reopened | [`REMATCHABLE_STATUSES`] |
     /// | who becomes `user1` | `directed` |

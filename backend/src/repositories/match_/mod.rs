@@ -162,7 +162,9 @@ pub const CANCEL_REASON_MERCH_DELETED: &str = "MERCH_DELETED";
 
 /// Terminal statuses the matcher reopens to PENDING (ADR 0012).
 ///
-/// Each needs a SYSTEM message reason in `matching::rematch_reason_for`.
+/// Each needs a SYSTEM message reason in `matching::rematch_reason_for`, and
+/// must be allowed by the `matches_last_terminal_status_check` constraint, so
+/// adding one takes a migration.
 pub const REMATCHABLE_STATUSES: [&str; 2] = ["REJECTED", "CANCELLED"];
 
 /// Stable rematch reason codes for SYSTEM message `content` (ADR 0012 / #477).

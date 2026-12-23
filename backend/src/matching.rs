@@ -34,7 +34,7 @@ use sqlx::PgPool;
 
 /// ADR 0001: merchandise with a NULL or empty group is not matchable.
 ///
-/// Mirrors matcher SQL: `group_name IS NOT NULL AND group_name <> ''`.
+/// Mirrors the `matchable_merch` step of the matcher query.
 #[inline]
 pub fn is_group_matchable(group_name: Option<&str>) -> bool {
     matches!(group_name, Some(g) if !g.is_empty())
