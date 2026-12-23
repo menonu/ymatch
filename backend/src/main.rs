@@ -5,15 +5,17 @@ use backend::storage;
 
 use sqlx::postgres::PgPoolOptions;
 use std::net::SocketAddr;
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
+
+/// Log filter from `RUST_LOG`; `debug` when it is unset or empty.
+fn log_filter(rust_log: Option<&str>) -> EnvFilter {
+    EnvFilter::new(rust_log.filter(|v| !v.is_empty()).unwrap_or("debug"))
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::EnvFilter::from_default_env()
-                .add_directive("debug".parse().unwrap()),
-        )
+        .with(log_filter(std::env::var("RUST_LOG").ok().as_deref()))
         .with(tracing_subscriber::fmt::layer())
         .init();
 
@@ -76,4 +78,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     axum::serve(listener, app).await?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::log_filter;
+
+    #[test]
+    fn rust_log_is_honored() {
+        // #607: a hardcoded `debug` directive used to override this.
+        assert_eq!(log_filter(Some("info")).to_string(), "info");
+        assert_eq!(
+            log_filter(Some("info,sqlx=warn")).to_string(),
+            "sqlx=warn,info"
+        );
+    }
+
+    #[test]
+    fn rust_log_defaults_to_debug() {
+        assert_eq!(log_filter(None).to_string(), "debug");
+        assert_eq!(log_filter(Some("")).to_string(), "debug");
+    }
 }

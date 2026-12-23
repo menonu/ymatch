@@ -14,6 +14,7 @@ mod groups;
 mod images;
 mod inventory_projection;
 mod match_lifecycle;
+mod matcher;
 mod merch_inventory;
 mod notifications;
 mod push;

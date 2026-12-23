@@ -1,197 +1,124 @@
-//! Periodic matcher scan steps, PENDING insert, and ADR 0012 rematch reopen.
+//! Periodic matcher: candidate scan, PENDING insert, and ADR 0012 rematch reopen.
 //!
-//! Walk order (see `matching.rs`):
-//! 1. list_matchable_wants
-//! 2. list_users_trading_merch
-//! 3. list_user_trade_merch_ids_in_group
-//! 4. user_wants_live_merch
-//! 5. find_for_pair_group → insert_pending | reopen_terminal
+//! [`MatchRepository::list_match_candidates`] finds every pair to act on in
+//! one query; `matching.rs` then calls `insert_pending` or `reopen_terminal`
+//! for each.
 
-use super::{MatchRepository, MatchableWant};
+use super::{MatchCandidate, MatchRepository};
 use crate::error::AppError;
 use sqlx::Row;
 
 impl MatchRepository {
-    // ---- Matcher scan steps / insert / rematch (#497) ----
-    //
-    // The periodic matcher walks these in order (see `matching.rs`):
-    //   1. list_matchable_wants
-    //   2. list_users_trading_merch
-    //   3. list_user_trade_merch_ids_in_group
-    //   4. user_wants_live_merch
-    //   5. find_for_pair_group → insert_pending | reopen_terminal
-    // Each method is intentionally small so a filter change is one place.
-
-    /// Step 1 — WANT rows that may seed a match.
+    /// Pairs with a mutual TRADE/WANT edge in one group that need a match
+    /// inserted or reopened, oldest seeding WANT first.
     ///
-    /// Filters (same as pre-#497 matcher):
-    /// - status WANT, quantity > 0 (ADR 0010 / 0012)
-    /// - merch live + trade-enabled
-    /// - non-null, non-empty group (ADR 0001)
-    /// - user not banned
-    /// - merch not locked in OFFERED/ACCEPTED for this user
+    /// Works on whole sets so that a pass costs one scan, however many WANTs
+    /// and partners there are (#607):
     ///
-    /// Ordered by `inventory.updated_at ASC` for stable fairness.
-    pub async fn list_matchable_wants(&self) -> Result<Vec<MatchableWant>, AppError> {
+    /// 1. `usable` — WANT/TRADE rows that may take part: quantity > 0
+    ///    (ADR 0010 / 0012), merch live and trade-enabled, non-empty group
+    ///    (ADR 0001), user not banned. `is_free` is false while the user has
+    ///    that merch in an OFFERED/ACCEPTED match.
+    /// 2. `pairs` — every "one TRADEs what the other WANTs" row, aggregated
+    ///    per unordered pair (`lo` < `hi`) and group. Both directions must
+    ///    exist. `lo_since` / `hi_since` is the oldest WANT of that user
+    ///    that may *seed* a match, i.e. a free WANT meeting a free TRADE;
+    ///    items that are not free can still reciprocate.
+    /// 3. The user with the oldest seeding WANT becomes `user1`. Pairs whose
+    ///    match is active or COMPLETED are dropped (ADR 0012).
+    ///
+    /// `group_key` stands in for `(event_id, group_name)` to keep the rows
+    /// being aggregated small.
+    pub async fn list_match_candidates(&self) -> Result<Vec<MatchCandidate>, AppError> {
+        let mut tx = self.pool.begin().await?;
+        // For this transaction only. JIT-compiling the query costs more than
+        // running it. Nested loops get picked when the planner underestimates
+        // `usable`, and then compare every WANT with every TRADE; this is
+        // always a whole-table job, so hash joins are the right shape.
+        sqlx::query(
+            "SELECT set_config('jit', 'off', true), set_config('enable_nestloop', 'off', true)",
+        )
+        .execute(&mut *tx)
+        .await?;
         let rows = sqlx::query(
             r#"
-            SELECT i.user_id, i.merch_id, m.event_id, m.group_name
-            FROM inventory i
-            JOIN merchandise m ON i.merch_id = m.id
-            JOIN users u ON i.user_id = u.id
-            WHERE i.status = 'WANT'
-              AND i.quantity > 0
-              AND m.is_deleted = false AND m.trade_enabled = true
-              AND m.group_name IS NOT NULL AND m.group_name <> ''
-              AND u.is_banned = false
-              AND NOT EXISTS (
-                SELECT 1 FROM match_items mi
-                JOIN matches mat ON mi.match_id = mat.id
-                WHERE mi.merch_id = i.merch_id
-                  AND mat.status IN ('OFFERED', 'ACCEPTED')
-                  AND (mat.user1_id = i.user_id OR mat.user2_id = i.user_id)
-              )
-            ORDER BY i.updated_at ASC
+            WITH merch AS (
+                SELECT id, MIN(id) OVER (PARTITION BY event_id, group_name) AS group_key
+                FROM merchandise
+                WHERE is_deleted = false AND trade_enabled = true AND group_name <> ''
+            ),
+            locked AS (
+                SELECT DISTINCT p.user_id, mi.merch_id
+                FROM matches mat
+                JOIN match_items mi ON mi.match_id = mat.id
+                CROSS JOIN LATERAL (VALUES (mat.user1_id), (mat.user2_id)) AS p(user_id)
+                WHERE mat.status IN ('OFFERED', 'ACCEPTED')
+            ),
+            usable AS MATERIALIZED (
+                SELECT i.user_id, i.merch_id, i.status, m.group_key,
+                       COALESCE(i.updated_at, 'infinity') AS since,
+                       l.user_id IS NULL AS is_free
+                FROM inventory i
+                JOIN merch m ON m.id = i.merch_id
+                JOIN users u ON u.id = i.user_id
+                LEFT JOIN locked l ON l.user_id = i.user_id AND l.merch_id = i.merch_id
+                WHERE i.status IN ('WANT', 'TRADE')
+                  AND i.quantity > 0
+                  AND u.is_banned = false
+            ),
+            pairs AS (
+                SELECT LEAST(w.user_id, t.user_id) AS lo,
+                       GREATEST(w.user_id, t.user_id) AS hi,
+                       w.group_key,
+                       MIN(w.since) FILTER (
+                           WHERE w.user_id < t.user_id AND w.is_free AND t.is_free) AS lo_since,
+                       MIN(w.since) FILTER (
+                           WHERE w.user_id > t.user_id AND w.is_free AND t.is_free) AS hi_since
+                FROM usable w
+                JOIN usable t ON t.merch_id = w.merch_id AND t.user_id <> w.user_id
+                WHERE w.status = 'WANT' AND t.status = 'TRADE'
+                GROUP BY 1, 2, 3
+                HAVING bool_or(w.user_id < t.user_id) AND bool_or(w.user_id > t.user_id)
+            )
+            SELECT CASE WHEN d.lo_seeds THEN p.lo ELSE p.hi END AS want_user_id,
+                   CASE WHEN d.lo_seeds THEN p.hi ELSE p.lo END AS trade_user_id,
+                   g.event_id, g.group_name,
+                   mat.id AS match_id, mat.status AS match_status
+            FROM pairs p
+            CROSS JOIN LATERAL (
+                SELECT p.lo_since IS NOT NULL
+                       AND (p.hi_since IS NULL OR p.lo_since <= p.hi_since) AS lo_seeds
+            ) d
+            JOIN merchandise g ON g.id = p.group_key
+            LEFT JOIN matches mat
+                   ON LEAST(mat.user1_id, mat.user2_id) = p.lo
+                  AND GREATEST(mat.user1_id, mat.user2_id) = p.hi
+                  AND mat.event_id = g.event_id
+                  AND mat.group_name = g.group_name
+            WHERE (p.lo_since IS NOT NULL OR p.hi_since IS NOT NULL)
+              AND (mat.id IS NULL OR mat.status IN ('REJECTED', 'CANCELLED'))
+            ORDER BY LEAST(p.lo_since, p.hi_since), want_user_id, trade_user_id
             "#,
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         Ok(rows
             .iter()
-            .map(|r| MatchableWant {
-                user_id: r.get("user_id"),
-                merch_id: r.get("merch_id"),
+            .map(|r| MatchCandidate {
+                want_user_id: r.get("want_user_id"),
+                trade_user_id: r.get("trade_user_id"),
                 event_id: r.get("event_id"),
                 group_name: r.get("group_name"),
+                terminal_match: r
+                    .get::<Option<i32>, _>("match_id")
+                    .map(|id| (id, r.get("match_status"))),
             })
             .collect())
     }
 
-    /// Step 2 — users who TRADE `merch_id` (potential partners for a WANT).
-    ///
-    /// Excludes `exclude_user_id` (the wanter). Same liveness / ban / locked
-    /// filters as step 1.
-    pub async fn list_users_trading_merch(
-        &self,
-        merch_id: i32,
-        exclude_user_id: i32,
-    ) -> Result<Vec<i32>, AppError> {
-        let rows = sqlx::query(
-            r#"
-            SELECT i.user_id
-            FROM inventory i
-            JOIN users u ON i.user_id = u.id
-            JOIN merchandise m ON m.id = i.merch_id
-            WHERE i.merch_id = $1
-              AND i.status = 'TRADE'
-              AND i.user_id != $2
-              AND i.quantity > 0
-              AND m.is_deleted = false AND m.trade_enabled = true
-              AND u.is_banned = false
-              AND NOT EXISTS (
-                SELECT 1 FROM match_items mi
-                JOIN matches mat ON mi.match_id = mat.id
-                WHERE mi.merch_id = i.merch_id
-                  AND mat.status IN ('OFFERED', 'ACCEPTED')
-                  AND (mat.user1_id = i.user_id OR mat.user2_id = i.user_id)
-              )
-            "#,
-        )
-        .bind(merch_id)
-        .bind(exclude_user_id)
-        .fetch_all(&self.pool)
-        .await?;
-
-        Ok(rows.iter().map(|r| r.get("user_id")).collect())
-    }
-
-    /// Step 3 — merch ids user `user_id` is TRADING in `(event_id, group_name)`.
-    ///
-    /// Used to find reciprocal inventory: something the partner might WANT
-    /// in the same ADR 0001 group.
-    pub async fn list_user_trade_merch_ids_in_group(
-        &self,
-        user_id: i32,
-        event_id: i32,
-        group_name: &str,
-    ) -> Result<Vec<i32>, AppError> {
-        let rows = sqlx::query(
-            r#"
-            SELECT i.merch_id
-            FROM inventory i
-            JOIN merchandise m ON i.merch_id = m.id
-            WHERE i.user_id = $1
-              AND i.status = 'TRADE'
-              AND i.quantity > 0
-              AND m.event_id = $2
-              AND m.group_name = $3
-              AND m.is_deleted = false
-              AND m.trade_enabled = true
-            "#,
-        )
-        .bind(user_id)
-        .bind(event_id)
-        .bind(group_name)
-        .fetch_all(&self.pool)
-        .await?;
-
-        Ok(rows.iter().map(|r| r.get("merch_id")).collect())
-    }
-
-    /// Step 4 — whether `user_id` has a live WANT for `merch_id` (qty > 0).
-    pub async fn user_wants_live_merch(
-        &self,
-        user_id: i32,
-        merch_id: i32,
-    ) -> Result<bool, AppError> {
-        let row = sqlx::query(
-            r#"
-            SELECT i.id
-            FROM inventory i
-            JOIN merchandise m ON m.id = i.merch_id
-            WHERE i.user_id = $1
-              AND i.merch_id = $2
-              AND i.status = 'WANT'
-              AND i.quantity > 0
-              AND m.is_deleted = false
-              AND m.trade_enabled = true
-            "#,
-        )
-        .bind(user_id)
-        .bind(merch_id)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.is_some())
-    }
-
-    /// Step 5a — existing match for an unordered pair in one group.
-    ///
-    /// Returns `(match_id, status)` if a row exists. Pair order does not
-    /// matter (`user1`/`user2` either way).
-    pub async fn find_for_pair_group(
-        &self,
-        user_a: i32,
-        user_b: i32,
-        event_id: i32,
-        group_name: &str,
-    ) -> Result<Option<(i32, String)>, AppError> {
-        let row = sqlx::query(
-            "SELECT id, status FROM matches
-             WHERE event_id = $3 AND group_name = $4
-               AND ((user1_id = $1 AND user2_id = $2)
-                 OR (user1_id = $2 AND user2_id = $1))",
-        )
-        .bind(user_a)
-        .bind(user_b)
-        .bind(event_id)
-        .bind(group_name)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|r| (r.get("id"), r.get("status"))))
-    }
-
-    /// Step 5b — insert a new PENDING match for a rediscovered mutual edge.
+    /// Insert a new PENDING match for a rediscovered mutual edge.
     ///
     /// `user1_id` / `user2_id` are stored as given (matcher uses WANT user as
     /// user1 and TRADE partner as user2).
@@ -215,7 +142,7 @@ impl MatchRepository {
         Ok(())
     }
 
-    /// Step 5c — ADR 0012 rematch: reopen REJECTED/CANCELLED → PENDING.
+    /// ADR 0012 rematch: reopen REJECTED/CANCELLED → PENDING.
     ///
     /// One transaction: status + rematch annotation, clear legs, SYSTEM
     /// message with `reason`. Returns `true` if the row was still terminal

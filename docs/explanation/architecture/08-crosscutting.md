@@ -37,7 +37,7 @@
 
 ## Observability
 
-- Structured tracing logs on the API (`RUST_LOG`).
+- Structured tracing logs on the API (`RUST_LOG`, default `debug`; deployed stacks set `info`).
 - Optional New Relic + Discord alert path for operators —
   [monitoring_setup](../../how_to/monitoring_setup.md).
 - System status endpoint for basic health/version surfaces in the Profile UI.

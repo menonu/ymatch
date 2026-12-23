@@ -1,27 +1,24 @@
 //! Periodic matching algorithm.
 //!
-//! ## Layout (#497)
+//! ## Layout (#497, #607)
 //!
 //! - **Pure policy** (unit-tested here): [`is_group_matchable`],
 //!   [`same_match_group`], [`existing_match_action`], [`rematch_reason_for`].
-//! - **SQL** lives in [`MatchRepository`] as small named steps (one concern
-//!   each) so filters can be changed without reading a mega-query.
-//! - **This module** orchestrates the steps in plain nested loops that
-//!   mirror the product narrative: WANT → TRADE partners → reciprocal
-//!   TRADE/WANT in the same group → insert or rematch.
+//! - **SQL** lives in [`MatchRepository`]. One set-based query finds every
+//!   mutual edge that needs work, so the number of queries in a pass does not
+//!   grow with the inventory.
+//! - **This module** acts on the result:
 //!
 //! ```text
-//! for each matchable WANT (user A, merch X, group G):
-//!   for each user B who TRADEs X:
-//!     for each merch Y that A TRADEs in G:
-//!       if B WANTs Y (live):
-//!         ensure match for (A, B, G)   // insert | rematch | skip
-//!         break  // one mutual edge is enough for this partner+group
+//! for each pair (A, B) in group G where, oldest WANT first,
+//!   A WANTs something B TRADEs, and B WANTs something A TRADEs,
+//!   and no active or COMPLETED match exists:
+//!     insert a PENDING match, or reopen the REJECTED/CANCELLED one
 //! ```
 
 use crate::notifications;
 use crate::repositories::match_::{
-    MatchRepository, REMATCH_REASON_AFTER_CANCELLED, REMATCH_REASON_AFTER_REJECTED,
+    MatchCandidate, MatchRepository, REMATCH_REASON_AFTER_CANCELLED, REMATCH_REASON_AFTER_REJECTED,
 };
 use crate::repositories::push_subscription::PushSubscriptionRepository;
 use crate::repositories::user::UserRepository;
@@ -97,102 +94,56 @@ pub async fn run_matching_algorithm(pool: &PgPool) -> Result<i32, String> {
     let matches = MatchRepository::new(pool.clone());
     let mut matches_created = 0;
 
-    // 1. Seed: every eligible WANT (ordered for stable fairness).
-    let wants = matches
-        .list_matchable_wants()
+    let candidates = matches
+        .list_match_candidates()
         .await
         .map_err(|e| e.to_string())?;
-
-    for want in wants {
-        // 2. Who is TRADEing the merch this user wants?
-        let partner_ids = matches
-            .list_users_trading_merch(want.merch_id, want.user_id)
-            .await
-            .map_err(|e| e.to_string())?;
-
-        for partner_id in partner_ids {
-            // 3. What is the wanter TRADEing in this same group?
-            //    (reciprocal inventory must be in-group — ADR 0001)
-            let trade_merch_ids = matches
-                .list_user_trade_merch_ids_in_group(want.user_id, want.event_id, &want.group_name)
-                .await
-                .map_err(|e| e.to_string())?;
-
-            for trade_merch_id in trade_merch_ids {
-                // 4. Does the partner WANT that trade merch (live)?
-                let partner_wants = matches
-                    .user_wants_live_merch(partner_id, trade_merch_id)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                if !partner_wants {
-                    continue;
-                }
-
-                // Mutual edge found for (want.user_id, partner_id, group).
-                if ensure_match_for_pair(
-                    &matches,
-                    pool,
-                    want.user_id,
-                    partner_id,
-                    want.event_id,
-                    &want.group_name,
-                )
-                .await?
-                {
-                    matches_created += 1;
-                }
-                // One mutual edge is enough for this partner+group.
-                break;
-            }
+    for candidate in &candidates {
+        if apply_candidate(&matches, pool, candidate).await? {
+            matches_created += 1;
         }
     }
 
     Ok(matches_created)
 }
 
-/// Insert, rematch, or skip for one rediscovered (pair, group) edge.
+/// Insert or reopen the match for one candidate, then notify both users.
 ///
 /// Returns `true` when a new PENDING was created or a terminal row reopened.
-async fn ensure_match_for_pair(
+async fn apply_candidate(
     matches: &MatchRepository,
     pool: &PgPool,
-    user_a: i32,
-    user_b: i32,
-    event_id: i32,
-    group_name: &str,
+    candidate: &MatchCandidate,
 ) -> Result<bool, String> {
-    let existing = matches
-        .find_for_pair_group(user_a, user_b, event_id, group_name)
-        .await
-        .map_err(|e| e.to_string())?;
+    let (user_a, user_b) = (candidate.want_user_id, candidate.trade_user_id);
+    let existing = candidate.terminal_match.as_ref();
 
-    match existing_match_action(existing.as_ref().map(|(_, s)| s.as_str())) {
+    let changed = match existing_match_action(existing.map(|(_, s)| s.as_str())) {
         ExistingMatchAction::Insert => {
             matches
-                .insert_pending(user_a, user_b, event_id, group_name)
+                .insert_pending(user_a, user_b, candidate.event_id, &candidate.group_name)
                 .await
                 .map_err(|e| e.to_string())?;
-            schedule_notify_pair(pool.clone(), user_a, user_b);
-            Ok(true)
+            true
         }
         ExistingMatchAction::Reopen => {
             let Some((match_id, status)) = existing else {
                 return Ok(false);
             };
-            let Some(reason) = rematch_reason_for(&status) else {
+            let Some(reason) = rematch_reason_for(status) else {
                 return Ok(false);
             };
-            let reopened = matches
-                .reopen_terminal(match_id, &status, reason)
+            matches
+                .reopen_terminal(*match_id, status, reason)
                 .await
-                .map_err(|e| e.to_string())?;
-            if reopened {
-                schedule_notify_pair(pool.clone(), user_a, user_b);
-            }
-            Ok(reopened)
+                .map_err(|e| e.to_string())?
         }
-        ExistingMatchAction::Skip => Ok(false),
+        ExistingMatchAction::Skip => false,
+    };
+    if changed {
+        schedule_notify_pair(pool.clone(), user_a, user_b);
     }
+    Ok(changed)
 }
 
 /// Fire-and-forget Web Push for both parties (ADR 0015).
