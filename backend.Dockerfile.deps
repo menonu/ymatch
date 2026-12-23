@@ -2,7 +2,7 @@
 # ---------------------------------------------------
 # Prebuilt backend *dependency* base image (#276).
 # ---------------------------------------------------
-# Contains rust:1-slim + apt build deps + a dummy `cargo build --release`
+# Contains rust:1.96.0-slim + apt build deps + a dummy `cargo build --release`
 # of the dependencies declared in backend/Cargo.lock. Tagged by
 # sha256(backend/Cargo.lock) so the image content is addressable by the
 # lockfile state: when Cargo.lock is unchanged this image is a registry
@@ -24,9 +24,11 @@
 # NOTE: this mirrors the apt + dummy-build half of backend.Dockerfile.prod.
 # If you change apt packages or the dummy-build recipe here, mirror the
 # change in backend.Dockerfile.prod's builder stage so the two stay
-# consistent (prod still builds deps inline for the OCI VM, which does not
-# pull this prebuilt base).
-FROM ghcr.io/menonu/ymatch/rust:1-slim
+# consistent (prod still builds deps inline: it targets arm64, and this
+# prebuilt base is amd64 only).
+# Same Rust as the `toolchain:` pin in .github/workflows/ci.yml; bump them
+# together (and in mirror-images.yml). Newer releases reject sqlx 0.7.
+FROM ghcr.io/menonu/ymatch/rust:1.96.0-slim
 
 # Install system dependencies required for compilation
 RUN apt-get update && apt-get install -y pkg-config libssl-dev protobuf-compiler git && rm -rf /var/lib/apt/lists/*

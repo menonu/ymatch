@@ -164,6 +164,9 @@ jobs:
       - name: Test deploy prune helper and compose logging
         run: scripts/test_oci_disk_hygiene.sh
 
+      - name: Test prebuilt image deploy path
+        run: scripts/test_oci_prebuilt_images.sh
+
   oci-os-update:
     # Regression guard for #592: OS update script (mocked apt/systemd) —
     # check mode read-only, Docker blacklisted, no auto-reboot, reboot policy.

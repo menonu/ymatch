@@ -12,12 +12,16 @@ concurrency:
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # arm64: app images are built here for the Ampere A1 VM (#603).
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      DEPLOY_SHA: ${{ github.sha }}
     # contents: write is required by softprops/action-gh-release to create
     # the GitHub Release on tag pushes. The default GITHUB_TOKEN is read-only.
     permissions:
       contents: write
+      packages: read # mirrored base images on GHCR
 
     steps:
       - name: Validate tag format
@@ -37,6 +41,21 @@ jobs:
           chmod 600 ~/.ssh/oci_key
           ssh-keyscan -H ${{ secrets.OCI_VM_HOST }} >> ~/.ssh/known_hosts 2>/dev/null
 
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
+
+      - name: Build and ship images
+        uses: ./.github/actions/build-and-ship-images
+        with:
+          host: ${{ secrets.OCI_VM_HOST }}
+          tag: ${{ env.DEPLOY_SHA }}
+          domain: ${{ vars.OCI_DOMAIN }}
+          x-profile-url: ${{ secrets.X_PROFILE_URL }}
+          discord-invite-url: ${{ secrets.DISCORD_INVITE_URL }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Sync repo to VM
         env:
           HOST: ${{ secrets.OCI_VM_HOST }}
@@ -45,10 +64,8 @@ jobs:
           set -euo pipefail
           REPO_DIR="$HOME/ymatch"
           REPO_URL="https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/menonu/ymatch.git"
-          # Fetch the same ref that triggered this workflow. For tag
-          # pushes this is the tag name; for workflow_dispatch it's the
-          # branch name.
-          REF="${{ github.ref_name }}"
+          # The exact commit the images were built from.
+          REF="${{ env.DEPLOY_SHA }}"
 
           if [ -d "$REPO_DIR/.git" ]; then
             echo "=== Repo already a git working tree, updating remote URL and pulling $REF ==="
@@ -57,17 +74,14 @@ jobs:
             # per workflow run, so the previous run's token is invalid).
             git remote set-url origin "$REPO_URL"
             git fetch origin "$REF"
-            # Use FETCH_HEAD so this works for both tags and branches.
-            # `git fetch origin <tag>` only populates refs/tags/<tag> and
-            # FETCH_HEAD — there is no `origin/<tag>` ref, so the old
-            # `git reset --hard "origin/$REF"` broke on tag pushes.
             git reset --hard FETCH_HEAD
           else
             echo "=== Cloning repo (ref=$REF) via GH_TOKEN ==="
             rm -rf "$REPO_DIR"
             git clone "$REPO_URL" "$REPO_DIR"
             cd "$REPO_DIR"
-            git checkout "$REF"
+            # Stay on a branch: the manual scripts run `git pull`.
+            git checkout -B main "$REF"
           fi
           SYNC_SCRIPT
 
@@ -107,8 +121,8 @@ jobs:
           fi
           # Shell-safe remote env (printf %q) so secrets with special chars do not break.
           # VAPID_* may be empty (optional); still pass so host .env is refreshed.
-          REMOTE_ENV="$(printf 'DOMAIN=%q DUCKDNS_TOKEN=%q DB_PASSWORD=%q VAPID_PUBLIC_KEY=%q VAPID_PRIVATE_KEY=%q VAPID_SUBJECT=%q X_PROFILE_URL=%q DISCORD_INVITE_URL=%q' \
-            "$DOMAIN" "$DUCKDNS_TOKEN" "$DB_PASSWORD" \
+          REMOTE_ENV="$(printf 'IMAGE_TAG=%q DOMAIN=%q DUCKDNS_TOKEN=%q DB_PASSWORD=%q VAPID_PUBLIC_KEY=%q VAPID_PRIVATE_KEY=%q VAPID_SUBJECT=%q X_PROFILE_URL=%q DISCORD_INVITE_URL=%q' \
+            "$DEPLOY_SHA" "$DOMAIN" "$DUCKDNS_TOKEN" "$DB_PASSWORD" \
             "${VAPID_PUBLIC_KEY:-}" "${VAPID_PRIVATE_KEY:-}" "${VAPID_SUBJECT:-}" \
             "${X_PROFILE_URL:-}" "${DISCORD_INVITE_URL:-}")"
           # shellcheck disable=SC2029

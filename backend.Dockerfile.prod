@@ -2,7 +2,9 @@
 # ---------------------------------------------------
 # Stage 1: Build Environment
 # ---------------------------------------------------
-FROM ghcr.io/menonu/ymatch/rust:1-slim AS builder
+# Same Rust as the `toolchain:` pin in .github/workflows/ci.yml; bump them
+# together (and in mirror-images.yml). Newer releases reject sqlx 0.7.
+FROM ghcr.io/menonu/ymatch/rust:1.96.0-slim AS builder
 
 # Install system dependencies required for compilation
 RUN apt-get update && apt-get install -y pkg-config libssl-dev protobuf-compiler git && rm -rf /var/lib/apt/lists/*

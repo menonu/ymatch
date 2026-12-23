@@ -12,9 +12,8 @@
 # `cargo build --release`); the only differences are the prebuilt-deps
 # base and the omitted apt + dummy-build steps. E2E exercises the HTTP
 # wire contract, and the application source is compiled identically, so
-# this is equivalent to building via backend.Dockerfile.prod. prod is left
-# untouched because OCI deploy builds locally on the VM and must not gain
-# a registry-base dependency.
+# this is equivalent to building via backend.Dockerfile.prod. prod does
+# not use the prebuilt base: it targets arm64, and that base is amd64 only.
 #
 # DEPS_TAG defaults to `latest` for local dev — build it once with
 # `task backend:deps` (which tags :latest in the local daemon). CI passes

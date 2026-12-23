@@ -49,6 +49,9 @@ services:
 
   # --- Backend ---
   backend:
+    # CI sets IMAGE_TAG to an image it built and loaded here (#603); manual
+    # on-VM builds use :local.
+    image: ymatch-backend:${IMAGE_TAG:-local}
     build:
       context: .
       dockerfile: backend.Dockerfile.prod
@@ -77,6 +80,7 @@ services:
 
   # --- Frontend ---
   frontend:
+    image: ymatch-frontend:${IMAGE_TAG:-local}
     build:
       context: .
       dockerfile: frontend.Dockerfile.prod
