@@ -184,45 +184,9 @@ resource "oci_core_instance" "ymatch_v2" {
   }
 }
 
-# Dedicated staging VM (issue #209). Identical stack to production, deployed to
-# its own host so prod and staging no longer share CPU/memory/disk.
-resource "oci_core_instance" "ymatch_staging" {
-  compartment_id      = var.compartment_ocid
-  availability_domain = var.availability_domain != "" ? var.availability_domain : data.oci_identity_availability_domains.ads.availability_domains[0].name
-  display_name        = "ymatch-arm-staging"
-  shape               = "VM.Standard.A1.Flex"
-
-  shape_config {
-    ocpus         = var.staging_instance_ocpus
-    memory_in_gbs = var.staging_instance_memory_gb
-  }
-
-  create_vnic_details {
-    subnet_id        = oci_core_subnet.ymatch.id
-    assign_public_ip = true
-    display_name     = "ymatch-vnic-staging"
-  }
-
-  source_details {
-    source_type             = "image"
-    source_id               = data.oci_core_images.ubuntu_arm.images[0].id
-    boot_volume_size_in_gbs = var.boot_volume_size_gb
-  }
-
-  metadata = {
-    ssh_authorized_keys = var.ssh_public_key_staging
-    user_data           = base64encode(local.cloud_init_staging)
-  }
-
-  lifecycle {
-    ignore_changes = [metadata, source_details]
-  }
-}
-
 locals {
-  # Shared cloud-init body for all A1 instances. The New Relic display name is
-  # injected per instance via the __NR_DISPLAY_NAME__ placeholder so prod and
-  # staging are distinguishable in the NR Infrastructure dashboard.
+  # Cloud-init body. The New Relic display name is injected via the
+  # __NR_DISPLAY_NAME__ placeholder.
   cloud_init_template = <<-EOT
     #!/bin/bash
     set -euo pipefail
@@ -263,8 +227,7 @@ locals {
     usermod -aG docker ubuntu
 
     # Open ports in iptables (OCI Ubuntu images have restrictive iptables by default)
-    # Only 80/443 are needed — staging moved to its own VM on 80/443 (issue #209),
-    # so the old 8080/8443 staging ports are no longer used on either host.
+    # Only 80/443 are needed: production's Caddy also serves staging (#605).
     iptables -I INPUT 6 -m state --state NEW -p tcp --dport 80 -j ACCEPT
     iptables -I INPUT 6 -m state --state NEW -p tcp --dport 443 -j ACCEPT
 
@@ -309,7 +272,5 @@ locals {
     echo "SSH in and run: cd ~/ymatch && ./scripts/oci_deploy.sh"
   EOT
 
-  # Per-instance cloud-init: inject the NR display name for each environment.
-  cloud_init         = replace(local.cloud_init_template, "__NR_DISPLAY_NAME__", var.nr_display_name)
-  cloud_init_staging = replace(local.cloud_init_template, "__NR_DISPLAY_NAME__", var.nr_display_name_staging)
+  cloud_init = replace(local.cloud_init_template, "__NR_DISPLAY_NAME__", var.nr_display_name)
 }

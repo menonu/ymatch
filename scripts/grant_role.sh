@@ -19,8 +19,9 @@
 # Database connection (auto-selected):
 #   * Default: `docker exec` into the running `ymatch_db` container. The
 #     container name `ymatch_db` is identical in docker-compose.yml (local
-#     dev) and docker-compose.oci.yml (staging/prod), so the same command
-#     works on local dev, the staging VM, and the prod VM.
+#     dev) and docker-compose.oci.yml (production), so the same command
+#     works on both. Staging runs on the production VM: set
+#     DB_CONTAINER=ymatch_staging_db, or you will change production.
 #   * Override: set `DATABASE_URL` (e.g. `postgres://user:pass@host:5432/db`)
 #     to use `psql` directly — useful over an SSH tunnel or where the docker
 #     container is not reachable from the caller. The script fails fast if
@@ -84,7 +85,7 @@ else
     echo "error: 'docker' not found and DATABASE_URL not set — cannot reach the DB" >&2
     exit 1
   fi
-  PSQL=(docker exec -i ymatch_db psql -U ymatch_user -d ymatch)
+  PSQL=(docker exec -i "${DB_CONTAINER:-ymatch_db}" psql -U ymatch_user -d ymatch)
 fi
 
 echo "Granting global role '$ROLE' to user '$USERNAME'..."

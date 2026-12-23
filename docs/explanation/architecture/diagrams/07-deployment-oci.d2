@@ -1,6 +1,6 @@
 direction: down
 title: |md
-  # Deployment — OCI staging / production (per environment)
+  # Deployment — OCI production + on-demand staging
 | {near: top-center}
 
 internet: "Internet" {
@@ -17,7 +17,7 @@ oci: "OCI tenancy (e.g. ap-tokyo-1)" {
   style.fill: "#E8F5E9"
   style.stroke: "#2E7D32"
 
-  vm: "Compute VM (Ampere A1)\nprod or staging shape" {
+  vm: "Compute VM (Ampere A1)\n2 OCPU / 12 GB" {
     style.fill: "#C8E6C9"
     docker: "Docker Engine / Compose" {
       style.fill: "#A5D6A7"
@@ -30,6 +30,16 @@ oci: "OCI tenancy (e.g. ap-tokyo-1)" {
       }
       uploads: "uploads volume" { style.fill: "#A5D6A7" }
       pgdata: "pg_data volume" { style.fill: "#A5D6A7" }
+      staging: "ymatch-staging project (on demand)" {
+        style.fill: "#DCEDC8"
+        style.stroke-dash: 4
+        fe: "ymatch_staging_frontend" { style.fill: "#C5E1A5" }
+        api: "ymatch_staging_backend" { style.fill: "#C5E1A5" }
+        db: "ymatch_staging_db" {
+          shape: cylinder
+          style.fill: "#AED581"
+        }
+      }
     }
   }
 
@@ -48,12 +58,15 @@ gh: "GitHub" {
   ghcr: "GHCR images" { style.fill: "#FFE0B2" }
 }
 
-internet.user_device.browser -> oci.vm.docker.caddy: "HTTPS\nhttps://<ip>.nip.io"
+internet.user_device.browser -> oci.vm.docker.caddy: "HTTPS\nproduction + staging hostnames"
 oci.vm.docker.caddy -> oci.vm.docker.fe: "/*"
 oci.vm.docker.caddy -> oci.vm.docker.api: "/api/*, /uploads/*"
 oci.vm.docker.api -> oci.vm.docker.db: "SQL"
+oci.vm.docker.caddy -> oci.vm.docker.staging.fe: "staging host"
+oci.vm.docker.caddy -> oci.vm.docker.staging.api: "staging host"
+oci.vm.docker.staging.api -> oci.vm.docker.staging.db: "SQL"
 oci.vm.docker.api -> oci.vm.docker.uploads: "read/write"
 oci.vm.docker.db -> oci.vm.docker.pgdata: "files"
-gh.gha -> oci.vm: "SSH deploy / compose up"
-oci.vm -> gh.ghcr: "Pull images"
+gh.gha -> oci.vm: "SSH: load images / compose up"
+oci.vm -> gh.ghcr: "Pull base images"
 oci.vm -> oci.os.backups: "pg_dump upload"

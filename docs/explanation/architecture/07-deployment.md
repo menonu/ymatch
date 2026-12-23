@@ -9,9 +9,9 @@ CI sketch uses Mermaid.
 
 ## Production / staging (C4 deployment)
 
-Staging and production use the **same** `docker-compose.oci.yml` on separate
-OCI Ampere A1 VMs (see issue #209). They differ by host, secrets, and sizing —
-not by architecture.
+Both run on one OCI Ampere A1 VM ([ADR 0019](../adr/0019-single-instance-on-demand-staging.md)).
+Production is always on. Staging is a separate Compose project that is started
+on demand and shares only production's Caddy, through the `ymatch_edge` network.
 
 ![Deployment — OCI staging / production](diagrams/07-deployment-oci.svg)
 
@@ -21,20 +21,24 @@ Source: [`diagrams/07-deployment-oci.d2`](diagrams/07-deployment-oci.d2)
 
 | | Production | Staging |
 |--|------------|---------|
-| Compose file | `docker-compose.oci.yml` | same |
-| Workflow | `deploy-oci.yml` | `deploy-oci-staging.yml` |
-| Typical size | 2 OCPU / 12 GB | 1 OCPU / 4 GB |
-| Public URL | GitHub var `OCI_DOMAIN` | GitHub var `OCI_DOMAIN_STAGING` |
-| Legacy URL | `https://<prod_ip>.nip.io` → session migrate (#527) → `$DOMAIN` | `https://<staging_ip>.nip.io` → session migrate → `$DOMAIN` |
-| Data | Production DB volume | Separate DB volume |
+| Compose file | `docker-compose.oci.yml` | `docker-compose.staging.yml` |
+| Workflow | `deploy-oci.yml` | `deploy-oci-staging.yml` (start / stop) |
+| Runs | Always | On demand; stopped daily and after a reboot |
+| Resources | Whole VM (2 OCPU / 12 GB) | Capped at 1.25 CPUs / about 1.1 GB |
+| Public URL | GitHub var `OCI_DOMAIN` | GitHub var `OCI_DOMAIN_STAGING` (503 while stopped) |
+| Legacy URL | `https://<prod_ip>.nip.io` → session migrate (#527) → `$DOMAIN` | None |
+| Data | Production DB volume | Separate DB volume, kept while stopped |
 
 ### Edge routing
 
 ```
 Internet → Caddy :443
-             ├─ /api/*     → ymatch_backend :3000
-             ├─ /uploads/* → ymatch_backend (static uploads volume)
-             └─ /*         → ymatch_frontend (Nginx)
+             ├─ $OCI_DOMAIN
+             │    ├─ /api/*     → ymatch_backend :3000
+             │    ├─ /uploads/* → ymatch_backend (static uploads volume)
+             │    └─ /*         → ymatch_frontend (Nginx)
+             └─ $OCI_DOMAIN_STAGING
+                  └─ same paths → ymatch_staging_* (503 while stopped)
 ```
 
 ### How-to and recovery
@@ -70,7 +74,7 @@ Flutter tests tagged `e2e`. Guide: [e2e_tests](../../how_to/e2e_tests.md).
 
 ## CI/CD sketch
 
-Staging and production use **different triggers** (identical Compose stack shape):
+Staging and production use **different triggers**:
 
 Both workflows build the app images on a GitHub-hosted arm64 runner and load them
 into Docker on the VM over SSH; the VM does not compile (#603).
@@ -79,18 +83,16 @@ into Docker on the VM over SSH; the VM does not compile (#603).
 flowchart LR
   PR[Pull request] --> CI[ci.yml / coverage / e2e]
   CI --> Main[merge to main]
-  Main --> StgTrig[workflow_run: CI success on main]
-  StgTrig --> DepS[deploy-oci-staging.yml]
-  DepS --> StgVM[Staging VM compose]
   Tag[push tag release/X.Y.Z] --> DepP[deploy-oci.yml]
   Manual[workflow_dispatch] --> DepP
-  Manual --> DepS
+  Manual --> DepS[deploy-oci-staging.yml]
+  DepS --> StgVM[Staging project, same VM]
   DepP --> ProdVM[Prod VM compose]
 ```
 
 | Environment | Workflow | When it runs |
 |-------------|----------|--------------|
-| Staging | `deploy-oci-staging.yml` | After successful **CI** on `main` (`workflow_run`), or manual `workflow_dispatch` |
+| Staging | `deploy-oci-staging.yml` | Manual `workflow_dispatch` for any ref; stopped manually or by a daily schedule — **not** on merge |
 | Production | `deploy-oci.yml` | Push of tag `release/X.Y.Z`, or manual `workflow_dispatch` — **not** every merge to `main` |
 
 Secrets (DB passwords, SSH keys, hosts, New Relic, Discord) live in **GitHub

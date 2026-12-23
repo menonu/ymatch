@@ -8,7 +8,7 @@
 | **JSON REST + protobuf models** | Wire bodies are proto3 JSON; Rust/Dart types are generated from `proto/models.proto` via `scripts/proto-gen.sh`. |
 | **Flutter client** | UI and client state are Riverpod + GoRouter; browser and mobile share one codebase. |
 | **Image storage via `ImageStorage` trait** | Current backend is local files (`UPLOAD_DIR`, served as `/uploads/*`); the trait remains for a future object-store backend. |
-| **Always Free–friendly hosting** | Production/staging target OCI Ampere A1 VMs with Docker Compose — not a multi-region k8s mesh. |
+| **Always Free–friendly hosting** | Production and on-demand staging share one OCI Ampere A1 VM (2 OCPU / 12 GB free quota) with Docker Compose — not a multi-region k8s mesh. |
 | **Public GitHub repository** | Secrets, host paths, and PII must never be committed ([security.md](../security.md)). |
 
 ## Organizational constraints

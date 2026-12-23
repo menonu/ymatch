@@ -45,24 +45,9 @@ output "instance_v2_id" {
   value       = oci_core_instance.ymatch_v2.id
 }
 
-output "instance_staging_public_ip" {
-  description = "Public IP of the dedicated staging instance (ymatch-arm-staging)"
-  value       = oci_core_instance.ymatch_staging.public_ip
-}
-
-output "instance_staging_id" {
-  description = "OCID of the staging compute instance"
-  value       = oci_core_instance.ymatch_staging.id
-}
-
 output "staging_app_url" {
-  description = "Staging application URL when duckdns_domain_staging is set (legacy nip.io still redirects there)"
-  value       = var.duckdns_domain_staging != "" ? "https://${var.duckdns_domain_staging}.duckdns.org" : "https://${oci_core_instance.ymatch_staging.public_ip}.nip.io"
-}
-
-output "staging_app_url_legacy_nipio" {
-  description = "Legacy staging nip.io URL (Caddy permanently redirects to staging_app_url when DOMAIN is configured)"
-  value       = "https://${oci_core_instance.ymatch_staging.public_ip}.nip.io"
+  description = "Staging application URL (empty when duckdns_domain_staging is unset)"
+  value       = var.duckdns_domain_staging != "" ? "https://${var.duckdns_domain_staging}.duckdns.org" : ""
 }
 
 output "duckdns_domain_staging" {

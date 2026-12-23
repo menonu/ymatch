@@ -64,8 +64,8 @@ non-secret and live in `terraform.tfvars` (no repo defaults — set them
 explicitly). Keep them aligned with the first DNS label of GitHub Actions
 variables `OCI_DOMAIN` / `OCI_DOMAIN_STAGING`. The shared account token is
 `TF_VAR_duckdns_token` in `.env`. When the token is set, `terraform apply`
-updates production and staging A records to the current instance public
-IPs via `scripts/duckdns_update.sh`.
+points the production and staging A records at the instance's public
+IP via `scripts/duckdns_update.sh`.
 
 Both `terraform.tfvars` and `.env` are gitignored (`**/.env` and the
 `terraform/*/terraform.tfvars` entries in `.gitignore`). The

@@ -1,16 +1,17 @@
 name: OS Update
 
-# #592: OS package/security updates for the OCI VMs.
+# #592: OS package/security updates for the OCI VM.
 #
 # Two layers:
 #   1. Daily, on-host: unattended-upgrades (security pockets only, Docker
 #      blacklisted, no auto-reboot). Config is (re)installed by every
 #      non-check run of scripts/oci_os_update.sh.
 #   2. Weekly, supervised (this workflow): full upgrade incl. Docker Engine,
-#      reboot only when /var/run/reboot-required, staging first and
-#      production only if staging comes back healthy.
+#      reboot only when /var/run/reboot-required. Staging shares this host
+#      (#605), so there is no separate machine to try the upgrade on first;
+#      an on-demand staging stack that is running is stopped by a reboot.
 #
-# Manual: Actions → OS Update → Run workflow (target / mode / reboot).
+# Manual: Actions → OS Update → Run workflow (mode / reboot).
 # Failures post to Discord via notify-main-failure.yml.
 
 on:
@@ -20,15 +21,6 @@ on:
     - cron: '30 19 * * 1'
   workflow_dispatch:
     inputs:
-      target:
-        description: 'Hosts to update'
-        required: true
-        default: 'both'
-        type: choice
-        options:
-          - both
-          - staging
-          - production
       mode:
         description: 'check = list pending only (refreshes package lists); security = security pockets only; full = full-upgrade incl. Docker'
         required: true
@@ -52,7 +44,7 @@ concurrency:
   group: os-update
   cancel-in-progress: false
 
-# Each job also joins its host's deploy concurrency group so an upgrade
+# The job also joins the production deploy concurrency group so an upgrade
 # (Docker restart / reboot) never overlaps `docker compose up`. Caveat:
 # GitHub keeps one *pending* run per group, and a newer arrival replaces it,
 # in either direction: a pending deploy can be displaced by this job, or a
@@ -68,54 +60,11 @@ env:
   REBOOT: ${{ inputs.reboot || 'if-required' }}
 
 jobs:
-  staging:
-    name: Staging
-    concurrency:
-      group: deploy-staging
-      cancel-in-progress: false
-    if: github.event_name == 'schedule' || inputs.target != 'production'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Update staging host
-        id: update
-        uses: ./.github/actions/os-update-host
-        with:
-          environment: staging
-          host: ${{ secrets.OCI_STAGING_VM_HOST }}
-          ssh-key: ${{ secrets.OCI_STAGING_SSH_PRIVATE_KEY }}
-          domain: ${{ vars.OCI_DOMAIN_STAGING }}
-          mode: ${{ env.MODE }}
-          reboot: ${{ env.REBOOT }}
-
-      - name: Report to New Relic
-        if: always()
-        uses: ./.github/actions/os-update-nr-event
-        with:
-          environment: staging
-          status: ${{ job.status }}
-          mode: ${{ env.MODE }}
-          pending: ${{ steps.update.outputs.pending }}
-          pending-security: ${{ steps.update.outputs.pending-security }}
-          reboot-required: ${{ steps.update.outputs.reboot-required }}
-          rebooted: ${{ steps.update.outputs.rebooted }}
-          account-id: ${{ secrets.NEW_RELIC_ACCOUNT_ID }}
-          license-key: ${{ secrets.NEW_RELIC_LICENSE_KEY }}
-
   production:
     name: Production
     concurrency:
       group: deploy-production
       cancel-in-progress: false
-    needs: staging
-    # Runs when targeted and staging either succeeded or was not targeted.
-    if: >
-      always() &&
-      (github.event_name == 'schedule' || inputs.target != 'staging') &&
-      (needs.staging.result == 'success' || needs.staging.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

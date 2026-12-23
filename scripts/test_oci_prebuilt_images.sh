@@ -99,24 +99,13 @@ for svc in backend frontend; do
 done
 pass "IMAGE_TAG is wired into .env and compose"
 
-# 6. The environment deploy scripts honour prebuilt mode
-for f in oci_deploy_production.sh oci_deploy_staging.sh; do
-  for fn in oci_use_prebuilt_images oci_require_prebuilt_images oci_prune_app_images; do
-    grep -q "$fn" "$SCRIPT_DIR/$f" || fail "$f must call $fn"
-  done
+# 6. The production deploy script honours prebuilt mode
+for fn in oci_use_prebuilt_images oci_require_prebuilt_images oci_prune_app_images; do
+  grep -q "$fn" "$SCRIPT_DIR/oci_deploy_production.sh" || fail "oci_deploy_production.sh must call $fn"
 done
-pass "deploy scripts honour prebuilt mode"
+pass "production deploy honours prebuilt mode"
 
-# 7. Fork PRs must not reach the privileged staging job: it runs code from the
-#    commit under deploy with the SSH key on disk.
-STAGING_WF="$REPO_ROOT/.github/workflows/deploy-oci-staging.yml"
-grep -qF "github.event.workflow_run.event == 'push'" "$STAGING_WF" \
-  || fail "staging deploy must only follow push-triggered CI runs"
-grep -qF "github.event.workflow_run.head_repository.full_name == github.repository" "$STAGING_WF" \
-  || fail "staging deploy must reject runs from forks"
-pass "staging deploy ignores fork pull requests"
-
-# 8. Images are compiled with the Rust version CI tests with
+# 7. Images are compiled with the Rust version CI tests with
 ci_rust="$(sed -n 's/^ *toolchain: *//p' "$REPO_ROOT/.github/workflows/ci.yml" | head -1)"
 for f in backend.Dockerfile.prod backend.Dockerfile.deps; do
   grep -qE "^FROM ghcr.io/menonu/ymatch/rust:${ci_rust}-slim( |$)" "$REPO_ROOT/$f" \

@@ -51,6 +51,7 @@ jobs:
         with:
           host: ${{ secrets.OCI_VM_HOST }}
           tag: ${{ env.DEPLOY_SHA }}
+          image-prefix: ymatch
           domain: ${{ vars.OCI_DOMAIN }}
           x-profile-url: ${{ secrets.X_PROFILE_URL }}
           discord-invite-url: ${{ secrets.DISCORD_INVITE_URL }}
@@ -90,10 +91,12 @@ jobs:
           HOST: ${{ secrets.OCI_VM_HOST }}
           # Non-secret FQDN from repo Variables (Settings → Secrets and variables → Actions → Variables).
           DOMAIN: ${{ vars.OCI_DOMAIN }}
+          # Routed by this Caddy to the on-demand staging stack (#605).
+          STAGING_DOMAIN: ${{ vars.OCI_DOMAIN_STAGING }}
           DUCKDNS_TOKEN: ${{ secrets.DUCKDNS_TOKEN }}
           DB_PASSWORD: ${{ secrets.OCI_DB_PASSWORD }}
           # Web Push + VAPID (#179 / ADR 0015). Host/process env names match
-          # docker-compose.oci.yml (same as staging, without _STAGING suffix).
+          # docker-compose.oci.yml.
           VAPID_PUBLIC_KEY: ${{ secrets.VAPID_PUBLIC_KEY }}
           VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
           VAPID_SUBJECT: ${{ secrets.VAPID_SUBJECT }}
@@ -121,8 +124,8 @@ jobs:
           fi
           # Shell-safe remote env (printf %q) so secrets with special chars do not break.
           # VAPID_* may be empty (optional); still pass so host .env is refreshed.
-          REMOTE_ENV="$(printf 'IMAGE_TAG=%q DOMAIN=%q DUCKDNS_TOKEN=%q DB_PASSWORD=%q VAPID_PUBLIC_KEY=%q VAPID_PRIVATE_KEY=%q VAPID_SUBJECT=%q X_PROFILE_URL=%q DISCORD_INVITE_URL=%q' \
-            "$DEPLOY_SHA" "$DOMAIN" "$DUCKDNS_TOKEN" "$DB_PASSWORD" \
+          REMOTE_ENV="$(printf 'IMAGE_TAG=%q DOMAIN=%q STAGING_DOMAIN=%q DUCKDNS_TOKEN=%q DB_PASSWORD=%q VAPID_PUBLIC_KEY=%q VAPID_PRIVATE_KEY=%q VAPID_SUBJECT=%q X_PROFILE_URL=%q DISCORD_INVITE_URL=%q' \
+            "$DEPLOY_SHA" "$DOMAIN" "${STAGING_DOMAIN:-}" "$DUCKDNS_TOKEN" "$DB_PASSWORD" \
             "${VAPID_PUBLIC_KEY:-}" "${VAPID_PRIVATE_KEY:-}" "${VAPID_SUBJECT:-}" \
             "${X_PROFILE_URL:-}" "${DISCORD_INVITE_URL:-}")"
           # shellcheck disable=SC2029

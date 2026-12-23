@@ -323,10 +323,12 @@ Infrastructure NRQL must filter on the **OS hostname** reported in
 | Environment | Agent `displayName` | OS `hostname` (use in NRQL) |
 |-------------|---------------------|-----------------------------|
 | Production  | `ymatch-oci-arm-v2` | `ymatch-vnic-v2` |
-| Staging     | `ymatch-oci-arm-staging` | `ymatch-vnic-staging` |
+
+Staging runs on the production host while started; its containers are named
+`ymatch_staging_*`. The container-count alert excludes them.
 
 These values are set via:
-- Agent display name: `var.nr_display_name` / `var.nr_display_name_staging` in `terraform/oci`
+- Agent display name: `var.nr_display_name` in `terraform/oci`
 - Dashboard & alert host filter: `var.nr_hostname` in `terraform/newrelic` (default `ymatch-vnic-v2`)
 
 `ContainerSample.displayName` is the docker entity id (`docker:<id>`), so

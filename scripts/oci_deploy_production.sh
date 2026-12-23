@@ -10,6 +10,7 @@
 # Required env (or prior ~/ymatch/.env):
 #   DOMAIN           - primary FQDN (CI: GitHub variable OCI_DOMAIN)
 # Optional env:
+#   STAGING_DOMAIN   - staging FQDN routed by Caddy (CI: variable OCI_DOMAIN_STAGING)
 #   IMAGE_TAG        - use images already loaded by CI; skips git sync and build (#603)
 #   DUCKDNS_SUBDOMAIN - bare subdomain (default: first label of DOMAIN)
 #   DUCKDNS_TOKEN    - DuckDNS account token (CI: secret DUCKDNS_TOKEN)

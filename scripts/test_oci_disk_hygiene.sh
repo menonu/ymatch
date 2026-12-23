@@ -73,14 +73,11 @@ DOCKER_RC=0
 # ---------------------------------------------------------------------------
 FULL_STACK_SCRIPTS=(
   "$SCRIPT_DIR/oci_deploy_production.sh"
-  "$SCRIPT_DIR/oci_deploy_staging.sh"
   "$SCRIPT_DIR/oci_deploy.sh"
 )
 REDEPLOY_SCRIPTS=(
   "$SCRIPT_DIR/oci_redeploy_backend.sh"
   "$SCRIPT_DIR/oci_redeploy_frontend.sh"
-  "$SCRIPT_DIR/oci_redeploy_staging_backend.sh"
-  "$SCRIPT_DIR/oci_redeploy_staging_frontend.sh"
 )
 
 assert_prune_around_build() {

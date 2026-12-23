@@ -63,7 +63,7 @@ detail and tactics are in [09 — Quality](09-quality.md).
 | Quality attribute | Target (pragmatic) |
 |-------------------|-------------------|
 | **Usability** | Flutter client (web primary in prod; mobile-capable); English and Japanese UI. |
-| **Deployability** | Local Docker + identical single-VM OCI Compose for staging/prod. |
+| **Deployability** | Local Docker + Compose on a single OCI VM for prod and on-demand staging. |
 | **Security** | RBAC + ban gates on privileged actions; no secrets in the public repo ([security.md](../security.md)). Identity is client-asserted `user_id` today (no JWT) — see quality gaps in [09](09-quality.md). |
 | **Testability** | Trade lifecycle and API verifiable via unit, integration, and e2e tests; coverage gates on `main`. |
 | **Performance** | Acceptable event-day latency on a single Always Free–class VM (batched match reads; periodic matcher). |
