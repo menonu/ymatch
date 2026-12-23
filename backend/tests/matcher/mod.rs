@@ -2,6 +2,11 @@
 //!
 //! The scan is checked against [`expected_edges`], a brute-force restatement
 //! of the matching rules, on pseudo-random inventories that mix every filter.
+//!
+//! [`journey`] checks what users see while they act on their matches through
+//! the API, with matcher passes in between.
+
+mod journey;
 
 use crate::common::*;
 use backend::matching::run_matching_algorithm;
@@ -36,7 +41,7 @@ struct Merch {
 struct Inv {
     user: i32,
     merch: Merch,
-    status: &'static str,
+    status: String,
     quantity: i32,
     /// Distinct per row, so "earliest WANT" is unambiguous.
     age: i32,
@@ -47,7 +52,7 @@ struct World {
     banned: Vec<i32>,
     inventory: Vec<Inv>,
     /// `(user1, user2, event, group, status)`
-    matches: Vec<(i32, i32, i32, String, &'static str)>,
+    matches: Vec<(i32, i32, i32, String, String)>,
     /// `(user, merch)` in an OFFERED/ACCEPTED match.
     locked: Vec<(i32, i32)>,
 }
@@ -76,7 +81,7 @@ async fn insert_inventory(pool: &PgPool, row: &Inv) {
     )
     .bind(row.user)
     .bind(row.merch.id)
-    .bind(row.status)
+    .bind(&row.status)
     .bind(row.quantity)
     .bind(row.age as f64)
     .execute(pool)
@@ -138,7 +143,7 @@ async fn random_world(pool: &PgPool, rng: &mut Rng) -> World {
                     let row = Inv {
                         user,
                         merch: m.clone(),
-                        status,
+                        status: status.to_string(),
                         quantity: if rng.chance(12) { 0 } else { 1 },
                         age,
                     };
@@ -199,7 +204,7 @@ async fn random_world(pool: &PgPool, rng: &mut Rng) -> World {
                 }
                 world
                     .matches
-                    .push((u1, u2, *event_id, group.clone(), status));
+                    .push((u1, u2, *event_id, group.clone(), status.to_string()));
             }
         }
     }
@@ -258,7 +263,7 @@ fn expected_edges(world: &World) -> Vec<(i32, i32, i32, String, Option<String>)>
                 .matches
                 .iter()
                 .find(|m| same_pair(m.0, m.1) && m.2 == event && m.3 == group)
-                .map(|m| m.4);
+                .map(|m| m.4.as_str());
             if matches!(existing, None | Some("REJECTED") | Some("CANCELLED")) {
                 edges.push((a, b, event, group.clone(), existing.map(str::to_string)));
             }
