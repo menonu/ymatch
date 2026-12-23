@@ -267,6 +267,23 @@ fn expected_edges(world: &World) -> Vec<(i32, i32, i32, String, Option<String>)>
     edges
 }
 
+/// `(user1, user2, event, group, status, rematch_count)`
+async fn match_rows(pool: &PgPool) -> Vec<(i32, i32, i32, String, String, i32)> {
+    sqlx::query_as(
+        "SELECT user1_id, user2_id, event_id, group_name, status, rematch_count FROM matches",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+async fn match_ids(pool: &PgPool) -> Vec<i32> {
+    sqlx::query_scalar("SELECT id FROM matches ORDER BY id")
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
 async fn check_random_world(pool: &PgPool, seed: u64) {
     let world = random_world(pool, &mut Rng(seed)).await;
 
@@ -302,9 +319,45 @@ async fn check_random_world(pool: &PgPool, seed: u64) {
         "seed {seed} must cover both insert and reopen"
     );
 
-    // A pass handles every candidate, and leaves nothing for the next one.
+    // A pass inserts or reopens exactly the expected matches, and leaves
+    // nothing for the next one.
+    let mut rows_expected = match_rows(pool).await;
+    for (user1, user2, event, group, terminal) in &expected {
+        if terminal.is_some() {
+            // Reopened in place: same row, same user order.
+            let row = rows_expected
+                .iter_mut()
+                .find(|m| {
+                    ((m.0, m.1) == (*user1, *user2) || (m.1, m.0) == (*user1, *user2))
+                        && (m.2, &m.3) == (*event, group)
+                })
+                .unwrap();
+            row.4 = "PENDING".to_string();
+            row.5 += 1;
+        } else {
+            rows_expected.push((
+                *user1,
+                *user2,
+                *event,
+                group.clone(),
+                "PENDING".to_string(),
+                0,
+            ));
+        }
+    }
+    rows_expected.sort();
+    let ids_before = match_ids(pool).await;
     let created = run_matching_algorithm(pool).await.unwrap();
     assert_eq!(created as usize, expected.len(), "seed {seed}");
+    let mut rows = match_rows(pool).await;
+    rows.sort();
+    assert_eq!(rows, rows_expected, "persisted matches, seed {seed}");
+    let ids_after = match_ids(pool).await;
+    assert_eq!(
+        ids_after[..ids_before.len()],
+        ids_before,
+        "existing matches keep their ids, seed {seed}"
+    );
     assert_eq!(run_matching_algorithm(pool).await.unwrap(), 0);
 }
 

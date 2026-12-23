@@ -70,6 +70,10 @@ pub enum ExistingMatchAction {
 /// Decide insert / reopen / skip for a rediscovered mutual edge.
 ///
 /// `existing_status` is `None` when no row exists for the (pair, group).
+///
+/// `MatchRepository::list_match_candidates` filters on the same statuses, so
+/// change both together. The matcher never sees a `Skip` row; that arm is a
+/// safeguard.
 pub fn existing_match_action(existing_status: Option<&str>) -> ExistingMatchAction {
     match existing_status {
         None => ExistingMatchAction::Insert,

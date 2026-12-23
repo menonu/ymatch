@@ -83,9 +83,11 @@ A **background task** in the API process (`MATCHING_INTERVAL_SECONDS`) runs
 2. For each result, `insert_pending` or `reopen_terminal` (ADR 0012), then
    best-effort notify.
 
-A pass that finds nothing new costs one scan, whatever the number of WANTs and
-partners, and the database's sort memory stays within `work_mem` (larger sorts
-spill to disk).
+The number of queries needed to find candidates is constant, but the work is
+not: the query joins every WANT with every TRADE of the same item, so its cost
+grows with the square of the users per item. PostgreSQL limits the memory of
+each sort or hash step (`work_mem`, `hash_mem_multiplier`) and spills larger ones
+to temporary disk.
 
 Only **TRADE** and **WANT** participate in matching. **HAVE** is ignored by the
 matcher (optional ownership bookkeeping — see [inventory semantics](06-runtime.md#inventory-status-semantics)).

@@ -12,8 +12,8 @@ impl MatchRepository {
     /// Pairs with a mutual TRADE/WANT edge in one group that need a match
     /// inserted or reopened, oldest seeding WANT first.
     ///
-    /// Works on whole sets so that a pass costs one scan, however many WANTs
-    /// and partners there are (#607):
+    /// One query however many WANTs and partners there are (#607). Its cost
+    /// still grows with the WANT × TRADE pairs per item:
     ///
     /// 1. `usable` — WANT/TRADE rows that may take part: quantity > 0
     ///    (ADR 0010 / 0012), merch live and trade-enabled, non-empty group
@@ -96,6 +96,7 @@ impl MatchRepository {
                   AND mat.event_id = g.event_id
                   AND mat.group_name = g.group_name
             WHERE (p.lo_since IS NOT NULL OR p.hi_since IS NOT NULL)
+              -- Keep in step with `matching::existing_match_action`.
               AND (mat.id IS NULL OR mat.status IN ('REJECTED', 'CANCELLED'))
             ORDER BY LEAST(p.lo_since, p.hi_since), want_user_id, trade_user_id
             "#,
