@@ -72,6 +72,9 @@ Flutter tests tagged `e2e`. Guide: [e2e_tests](../../how_to/e2e_tests.md).
 
 Staging and production use **different triggers** (identical Compose stack shape):
 
+Both workflows build the app images on a GitHub-hosted arm64 runner and load them
+into Docker on the VM over SSH; the VM does not compile (#603).
+
 ```mermaid
 flowchart LR
   PR[Pull request] --> CI[ci.yml / coverage / e2e]

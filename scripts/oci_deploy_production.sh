@@ -10,6 +10,7 @@
 # Required env (or prior ~/ymatch/.env):
 #   DOMAIN           - primary FQDN (CI: GitHub variable OCI_DOMAIN)
 # Optional env:
+#   IMAGE_TAG        - use images already loaded by CI; skips git sync and build (#603)
 #   DUCKDNS_SUBDOMAIN - bare subdomain (default: first label of DOMAIN)
 #   DUCKDNS_TOKEN    - DuckDNS account token (CI: secret DUCKDNS_TOKEN)
 #   GH_TOKEN         - GitHub PAT for HTTPS git clone (avoids `gh` CLI auth)
@@ -46,7 +47,11 @@ echo "Domain:    https://${DOMAIN}"
 echo "Legacy:    https://${PUBLIC_IP}.nip.io  (→ redirect to Domain)"
 echo ""
 
-oci_sync_repo "$REPO_DIR"
+# In prebuilt mode CI has already checked out the exact commit the images were
+# built from; a pull here could move the compose files past it.
+if ! oci_use_prebuilt_images; then
+  oci_sync_repo "$REPO_DIR"
+fi
 
 # Determine env vars for docker compose.
 GIT_HASH="$(oci_get_git_hash "$REPO_DIR")"
@@ -57,21 +62,26 @@ cd "$REPO_DIR"
 
 # Build and start production services
 echo ""
-echo "Building and starting production containers..."
+echo "Starting production containers (images: ${IMAGE_TAG:-built on this host})..."
 
 # Free BuildKit cache before compile so a tight 50GB disk can still build (#581).
 oci_prune_build_cache
 
 # Build production frontend with correct API base URL (HTTPS via configured DOMAIN).
-oci_compose "$REPO_DIR" build \
-  --build-arg API_BASE_URL="https://${DOMAIN}" \
-  --build-arg GIT_HASH="$GIT_HASH" \
-  --build-arg X_PROFILE_URL="${X_PROFILE_URL:-}" \
-  --build-arg DISCORD_INVITE_URL="${DISCORD_INVITE_URL:-}" \
-  backend frontend caddy
+if oci_use_prebuilt_images; then
+  oci_require_prebuilt_images
+else
+  oci_compose "$REPO_DIR" build \
+    --build-arg API_BASE_URL="https://${DOMAIN}" \
+    --build-arg GIT_HASH="$GIT_HASH" \
+    --build-arg X_PROFILE_URL="${X_PROFILE_URL:-}" \
+    --build-arg DISCORD_INVITE_URL="${DISCORD_INVITE_URL:-}" \
+    backend frontend caddy
+fi
 
 oci_compose_up_stack "$REPO_DIR"
 oci_prune_build_cache
+oci_prune_app_images
 
 echo ""
 echo "Waiting for production services to start..."

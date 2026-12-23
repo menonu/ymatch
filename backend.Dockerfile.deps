@@ -24,8 +24,8 @@
 # NOTE: this mirrors the apt + dummy-build half of backend.Dockerfile.prod.
 # If you change apt packages or the dummy-build recipe here, mirror the
 # change in backend.Dockerfile.prod's builder stage so the two stay
-# consistent (prod still builds deps inline for the OCI VM, which does not
-# pull this prebuilt base).
+# consistent (prod still builds deps inline: it targets arm64, and this
+# prebuilt base is amd64 only).
 FROM ghcr.io/menonu/ymatch/rust:1-slim
 
 # Install system dependencies required for compilation

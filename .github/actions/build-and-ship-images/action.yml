@@ -1,0 +1,86 @@
+name: Build and ship app images
+description: >
+  Build the backend and frontend images on this runner and load them into
+  Docker on an OCI VM over SSH (#603). Must run on an arm64 runner: the VMs
+  are Ampere A1. Expects the repo checked out at `tag` and ~/.ssh/oci_key set up.
+
+inputs:
+  host:
+    description: SSH host (FQDN or IP) — pass from a secret
+    required: true
+  tag:
+    description: Image tag (full commit SHA)
+    required: true
+  domain:
+    description: Public app FQDN, baked into the frontend as its API base URL
+    required: true
+  x-profile-url:
+    description: Community card X URL (#572); empty hides the icon
+    required: false
+    default: ''
+  discord-invite-url:
+    description: Community card Discord URL (#572); empty hides the icon
+    required: false
+    default: ''
+  github-token:
+    description: Token with packages:read for the mirrored base images
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Check runner and inputs
+      shell: bash
+      env:
+        DOMAIN: ${{ inputs.domain }}
+      run: |
+        if [ "$(uname -m)" != "aarch64" ]; then
+          echo "::error::images must be built on an arm64 runner, got $(uname -m)"
+          exit 1
+        fi
+        if [ -z "$DOMAIN" ]; then
+          echo "::error::App domain is not set (repo variable OCI_DOMAIN / OCI_DOMAIN_STAGING)"
+          exit 1
+        fi
+
+    - name: Log in to GHCR
+      shell: bash
+      env:
+        TOKEN: ${{ inputs.github-token }}
+        ACTOR: ${{ github.actor }}
+      run: echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+
+    - name: Build backend image
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+      run: |
+        docker build -f backend.Dockerfile.prod \
+          --build-arg GIT_HASH="$(git rev-parse --short=7 HEAD)" \
+          -t "ymatch-backend:$TAG" .
+
+    - name: Build frontend image
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+        DOMAIN: ${{ inputs.domain }}
+        X_PROFILE_URL: ${{ inputs.x-profile-url }}
+        DISCORD_INVITE_URL: ${{ inputs.discord-invite-url }}
+      run: |
+        docker build -f frontend.Dockerfile.prod \
+          --build-arg API_BASE_URL="https://${DOMAIN}" \
+          --build-arg GIT_HASH="$(git rev-parse --short=7 HEAD)" \
+          --build-arg X_PROFILE_URL="$X_PROFILE_URL" \
+          --build-arg DISCORD_INVITE_URL="$DISCORD_INVITE_URL" \
+          -t "ymatch-frontend:$TAG" .
+
+    - name: Ship images to the VM
+      shell: bash
+      env:
+        HOST: ${{ inputs.host }}
+        TAG: ${{ inputs.tag }}
+      run: |
+        set -euo pipefail
+        docker save "ymatch-backend:$TAG" "ymatch-frontend:$TAG" | gzip -1 \
+          | ssh -i ~/.ssh/oci_key -o ServerAliveInterval=30 "ubuntu@$HOST" \
+              "bash -c 'set -o pipefail; gunzip | docker load'"

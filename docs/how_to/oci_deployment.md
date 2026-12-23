@@ -148,6 +148,29 @@ curl -sI "https://<PUBLIC_IP>.nip.io/" | head -n1
 
 ## Redeployment (After Code Changes)
 
+### Via GitHub Actions (normal path)
+
+`deploy-oci-staging.yml` and `deploy-oci.yml` build the backend and frontend
+images on a GitHub-hosted **arm64 runner**, load them into Docker on the VM over
+SSH, and start them with `--no-build` (issue #603). Nothing is compiled on the
+VM. Images are tagged with the full commit SHA; the current and the previous
+version are kept.
+
+To roll back the app to the previous version, on the VM:
+
+```bash
+docker image ls ymatch-backend    # find the previous tag
+cd ~/ymatch
+sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG=<previous-sha>/' .env
+docker compose --env-file .env -f docker-compose.oci.yml up -d --no-build backend frontend
+```
+
+This does not revert database migrations. If the newer version added one, the
+older backend may refuse to start; roll forward instead.
+
+The scripts below build **on the VM** and are a fallback for when Actions is
+unavailable. They tag their images `:local`.
+
 ### Backend Only
 
 On the VM:
@@ -207,7 +230,8 @@ df -h /
 docker system df
 ```
 
-On-VM `docker compose build` accumulates BuildKit cache in containerd
+CI deploys do not build on the VM (#603). A manual on-VM
+`docker compose build` accumulates BuildKit cache in containerd
 snapshots (the 50 GB Always Free boot volume tripped **High Disk Usage
 (>80%)** at ~30 GB of reclaimable cache — issue #581). Full-stack and
 redeploy scripts call `oci_prune_build_cache` before compile and after

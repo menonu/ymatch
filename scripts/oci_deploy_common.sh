@@ -14,6 +14,9 @@
 #   oci_write_compose_env <dir> <vars...> - write .env file for docker compose
 #   oci_write_oci_stack_env <dir>         - write standard stack keys
 #   oci_prune_build_cache                 - cap BuildKit cache (OCI_BUILD_CACHE_KEEP)
+#   oci_use_prebuilt_images               - true when IMAGE_TAG is set (#603)
+#   oci_require_prebuilt_images           - fail unless the IMAGE_TAG images are loaded
+#   oci_prune_app_images                  - keep the current + previous app images
 #
 # Required env (set by caller): DB_PASSWORD, PUBLIC_IP, DOMAIN, GIT_HASH
 #   DOMAIN — public FQDN (e.g. from GitHub Actions var OCI_DOMAIN / OCI_DOMAIN_STAGING,
@@ -23,6 +26,8 @@
 #   DUCKDNS_TOKEN       - enable the duckdns keep-alive sidecar (A record is
 #                         also set by Terraform; deploys never call the DuckDNS
 #                         API themselves, #586)
+#   IMAGE_TAG           - run images CI already loaded into Docker under this
+#                         tag instead of building on this host (#603)
 #   GH_TOKEN            - GitHub PAT for HTTPS clone (preferred)
 #   GH_SSH_KEY_PATH     - path to SSH key for git clone (alternative)
 
@@ -164,6 +169,44 @@ oci_prune_build_cache() {
   return 0
 }
 
+# App images built by this repo (names match `image:` in docker-compose.oci.yml).
+OCI_APP_IMAGES=(ymatch-backend ymatch-frontend)
+
+# Prebuilt mode (#603): CI built the images and loaded them on this host.
+oci_use_prebuilt_images() {
+  [ -n "${IMAGE_TAG:-}" ]
+}
+
+oci_require_prebuilt_images() {
+  local repo
+  for repo in "${OCI_APP_IMAGES[@]}"; do
+    if ! docker image inspect "$repo:$IMAGE_TAG" >/dev/null 2>&1; then
+      echo "ERROR: prebuilt image $repo:$IMAGE_TAG is not loaded on this host." >&2
+      return 1
+    fi
+  done
+}
+
+# Keep the running tag plus the newest other one for rollback. Non-fatal, like
+# oci_prune_build_cache: a finished roll-out must not fail on cleanup.
+oci_prune_app_images() {
+  local current="${IMAGE_TAG:-local}" repo tag kept
+  for repo in "${OCI_APP_IMAGES[@]}"; do
+    kept=0
+    # `docker image ls` lists newest first.
+    while read -r tag; do
+      if [ -z "$tag" ] || [ "$tag" = "$current" ] || [ "$tag" = "<none>" ]; then
+        continue
+      fi
+      if [ "$kept" -eq 0 ]; then
+        kept=1
+        continue
+      fi
+      docker image rm "$repo:$tag" || echo "⚠️  could not remove $repo:$tag; continuing" >&2
+    done < <(docker image ls --format '{{.Tag}}' "$repo")
+  done
+}
+
 # Start the standard OCI stack; include duckdns when token is present.
 oci_compose_up_stack() {
   local dir="${1:?repo dir required}"
@@ -171,7 +214,11 @@ oci_compose_up_stack() {
   if oci_duckdns_enabled; then
     services+=(duckdns)
   fi
-  oci_compose "$dir" up -d "${services[@]}"
+  local up_args=(-d)
+  if oci_use_prebuilt_images; then
+    up_args+=(--no-build)
+  fi
+  oci_compose "$dir" up "${up_args[@]}" "${services[@]}"
 }
 
 # Sync the repo to the latest version.
@@ -310,7 +357,7 @@ print(f"{key}={shlex.quote(value)}")
 oci_write_oci_stack_env() {
   local dir="$1"
   oci_write_compose_env "$dir" \
-    DB_PASSWORD PUBLIC_IP DOMAIN GIT_HASH \
+    DB_PASSWORD PUBLIC_IP DOMAIN GIT_HASH IMAGE_TAG \
     DUCKDNS_TOKEN DUCKDNS_SUBDOMAIN \
     VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY VAPID_SUBJECT \
     X_PROFILE_URL DISCORD_INVITE_URL
