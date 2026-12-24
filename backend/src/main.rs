@@ -1,10 +1,11 @@
-use backend::matching;
+use backend::matching_job;
 use backend::notifications;
 use backend::routes;
 use backend::storage;
 
 use sqlx::postgres::PgPoolOptions;
 use std::net::SocketAddr;
+use std::time::Duration;
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 
 /// Log filter from `RUST_LOG`; `debug` when it is unset or empty.
@@ -51,29 +52,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("listening on {}", addr);
     let listener = tokio::net::TcpListener::bind(addr).await?;
 
-    let matching_pool = pool.clone();
-    let matching_interval_secs: u64 = std::env::var("MATCHING_INTERVAL_SECONDS")
+    let matching_interval = std::env::var("MATCHING_INTERVAL_SECONDS")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(60);
-    tokio::spawn(async move {
-        let mut interval =
-            tokio::time::interval(std::time::Duration::from_secs(matching_interval_secs));
-        loop {
-            interval.tick().await;
-            tracing::info!("Running periodic matching algorithm...");
-            match matching::run_matching_algorithm(&matching_pool).await {
-                Ok(count) => {
-                    if count > 0 {
-                        tracing::info!("Created {} new matches automatically.", count);
-                    }
-                }
-                Err(e) => {
-                    tracing::error!("Error during automatic matching: {}", e);
-                }
-            }
-        }
-    });
+        .map_or(matching_job::DEFAULT_INTERVAL, Duration::from_secs);
+    tokio::spawn(matching_job::run(pool, matching_interval));
 
     axum::serve(listener, app).await?;
 

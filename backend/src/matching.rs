@@ -26,7 +26,12 @@ use crate::repositories::match_::{
 use crate::repositories::push_subscription::PushSubscriptionRepository;
 use crate::repositories::user::UserRepository;
 use sqlx::PgPool;
+use std::time::Duration;
 use tokio::task::JoinSet;
+
+/// A candidate query that takes longer than this is cancelled, and the pass
+/// fails (#610).
+const CANDIDATE_QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 
 // ---------------------------------------------------------------------------
 // Pure matching decisions (unit-tested)
@@ -123,7 +128,7 @@ async fn run_pass(
     let mut matches_created = 0;
 
     let candidates = matches
-        .list_match_candidates()
+        .list_match_candidates(CANDIDATE_QUERY_TIMEOUT)
         .await
         .map_err(|e| e.to_string())?;
     for candidate in &candidates {

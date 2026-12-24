@@ -49,7 +49,7 @@
 | `DATABASE_URL` | Postgres connection |
 | `PORT` | API listen port (default 3000) |
 | `UPLOAD_DIR` (optional `IMAGE_STORAGE=local`) | Local image files root |
-| `MATCHING_INTERVAL_SECONDS` | Matcher cadence |
+| `MATCHING_INTERVAL_SECONDS` | Shortest wait between matcher passes (default 30) |
 | `RATE_LIMIT_*` (if set) | Governor rate-limit tuning (see `routes.rs` defaults) |
 
 Templates: `backend/.env.example` (gitignored real `.env`). No JWT/signing secret

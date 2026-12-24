@@ -11,7 +11,9 @@ mod journey;
 use crate::common::*;
 use backend::matching::run_matching_algorithm;
 use backend::repositories::match_::MatchRepository;
+use sqlx::postgres::PgPoolOptions;
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 /// Small deterministic generator, so a failing seed can be replayed.
 struct Rng(u64);
@@ -293,7 +295,7 @@ async fn check_random_world(pool: &PgPool, seed: u64) {
     let world = random_world(pool, &mut Rng(seed)).await;
 
     let actual: Vec<_> = MatchRepository::new(pool.clone())
-        .list_match_candidates()
+        .list_match_candidates(Duration::from_secs(30))
         .await
         .unwrap()
         .into_iter()
@@ -384,4 +386,40 @@ async fn test_candidates_match_the_rules_seed_5(pool: PgPool) {
 #[sqlx::test]
 async fn test_candidates_match_the_rules_seed_4(pool: PgPool) {
     check_random_world(&pool, 4).await;
+}
+
+#[sqlx::test]
+async fn test_slow_candidate_query_is_cancelled(pool: PgPool) {
+    // One connection, so the next pass reuses the one with the cancelled query.
+    let matcher_pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+
+    // Holding this lock makes the query wait until it is cancelled.
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE inventory IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let scan = MatchRepository::new(matcher_pool.clone());
+    let blocked = tokio::time::timeout(
+        Duration::from_secs(10),
+        scan.list_match_candidates(Duration::from_millis(100)),
+    )
+    .await
+    .expect("PostgreSQL cancels the query");
+    let error = blocked.err().expect("a cancelled query is an error");
+    assert!(error.to_string().contains("statement timeout"), "{error}");
+    blocker.rollback().await.unwrap();
+
+    run_matching_algorithm(&matcher_pool)
+        .await
+        .expect("the next pass runs normally");
+    let limit: String = sqlx::query_scalar("SHOW statement_timeout")
+        .fetch_one(&matcher_pool)
+        .await
+        .unwrap();
+    assert_eq!(limit, "0", "the limit does not leak to other queries");
 }

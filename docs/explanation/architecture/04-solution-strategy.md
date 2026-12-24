@@ -74,8 +74,8 @@ Canonical narrative for **HAVE / WANT / TRADE** roles and gates:
 
 ## Matching strategy
 
-A **background task** in the API process (`MATCHING_INTERVAL_SECONDS`) runs
-`matching::run_matching_algorithm`:
+A **background task** in the API process (`matching_job`) runs
+`matching::run_matching_algorithm`, one pass at a time:
 
 1. `list_match_candidates` finds, in one set-based query, every pair and group
    with a mutual TRADE/WANT edge (live merch, non-banned users, non-empty group)
@@ -88,6 +88,23 @@ not: the query joins every WANT with every TRADE of the same item, so its cost
 grows with the square of the users per item. PostgreSQL limits the memory of
 each sort or hash step (`work_mem`, `hash_mem_multiplier`) and spills larger ones
 to temporary disk.
+
+Matching shares one small VM with the API, so its share of the CPU is limited
+(#610):
+
+- After a pass, the job waits for `MATCHING_INTERVAL_SECONDS` (default 30) or 20
+  times as long as the pass took, whichever is longer. A pass is
+  therefore running at most about 5% of the time. When the data grows, new
+  matches appear later instead of slowing the API down.
+- PostgreSQL cancels a candidate query after 30 seconds. The pass is logged as
+  failed and the next one runs as usual.
+
+A failed pass counts too: after a cancelled query, or a pass that waited for an
+unavailable database, the next one can be about 10 minutes away.
+
+At `RUST_LOG=info` the job logs passes that changed something, passes that
+stretched the wait, failures, and an hourly summary with the average and longest
+pass. Other passes are logged at `debug`.
 
 Only **TRADE** and **WANT** participate in matching. **HAVE** is ignored by the
 matcher (optional ownership bookkeeping — see [inventory semantics](06-runtime.md#inventory-status-semantics)).
