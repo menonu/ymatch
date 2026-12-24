@@ -7,6 +7,7 @@
 use super::{MatchCandidate, MatchRepository, REMATCHABLE_STATUSES};
 use crate::error::AppError;
 use sqlx::Row;
+use std::time::Duration;
 
 impl MatchRepository {
     /// Pairs with a mutual TRADE/WANT edge in one group that need a match
@@ -32,15 +33,23 @@ impl MatchRepository {
     ///
     /// `tests/matcher` restates the rules as plain loops (`expected_edges`);
     /// change it together with the query.
-    pub async fn list_match_candidates(&self) -> Result<Vec<MatchCandidate>, AppError> {
+    ///
+    /// PostgreSQL cancels the query after `timeout`, which also covers waiting
+    /// for locks.
+    pub async fn list_match_candidates(
+        &self,
+        timeout: Duration,
+    ) -> Result<Vec<MatchCandidate>, AppError> {
         let mut tx = self.pool.begin().await?;
         // For this transaction only. JIT-compiling the query costs more than
         // running it. Nested loops get picked when the planner underestimates
         // `usable`, and then compare every WANT with every TRADE; this is
         // always a whole-table job, so hash joins are the right shape.
         sqlx::query(
-            "SELECT set_config('jit', 'off', true), set_config('enable_nestloop', 'off', true)",
+            "SELECT set_config('jit', 'off', true), set_config('enable_nestloop', 'off', true),
+                    set_config('statement_timeout', $1, true)",
         )
+        .bind(format!("{}ms", timeout.as_millis()))
         .execute(&mut *tx)
         .await?;
         let rows = sqlx::query(

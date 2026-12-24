@@ -96,6 +96,6 @@ Add `--no-cache` if the running container has stale code (e.g. a 422 with "unkno
 | `port is already allocated` (3000 or 5432) | `docker compose down` (the dev stack is running) |
 | `failed to lookup address information` (backend panic at startup) | `docker compose -f docker-compose.e2e.yml down -v` then re-`up -d` (orphaned containers from a previous run) |
 | Test gets 422 / unknown field | Rebuild: `docker compose -f docker-compose.e2e.yml build --no-cache e2e_backend` |
-| Test hangs at "No PENDING match" | The auto-matcher runs every 60 s. The test waits up to 90 s. Check inventory rows: `docker exec ymatch_e2e_db psql -U ymatch_user -d ymatch_e2e -c "SELECT * FROM inventory;"` |
+| Test hangs at "No PENDING match" | The auto-matcher runs every 5 s in the E2E stack. The test waits up to 90 s. Check inventory rows: `docker exec ymatch_e2e_db psql -U ymatch_user -d ymatch_e2e -c "SELECT * FROM inventory;"` |
 
 For more detail (stack structure, adding a new scenario), see the git history or #213. Pre-merge vs post-merge CI policy: #279, #456, and [development workflow Step 7a](./development_workflow.md#step-7a-optional-pre-merge-e2e-and-coverage-risky-prs).

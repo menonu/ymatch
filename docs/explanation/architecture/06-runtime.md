@@ -45,7 +45,9 @@ sequenceDiagram
 
 ## Matching job
 
-Runs inside the API process on an interval (`MATCHING_INTERVAL_SECONDS`).
+Runs inside the API process, by default every 30 seconds
+(`MATCHING_INTERVAL_SECONDS`), and less often when passes are slow
+([matching strategy](04-solution-strategy.md#matching-strategy)).
 
 ```mermaid
 flowchart TD
@@ -53,7 +55,7 @@ flowchart TD
   B --> C[For each pair+group without an active or COMPLETED match]
   C -->|no row| D[Insert PENDING]
   C -->|REJECTED or CANCELLED| E[Reopen same row to PENDING<br/>+ rematch annotation ADR 0012]
-  D --> F[Sleep until next interval]
+  D --> F[Wait for the interval,<br/>or 20 times the pass duration if longer]
   E --> F
 ```
 

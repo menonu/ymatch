@@ -2,6 +2,7 @@ pub mod error;
 pub mod generated;
 pub mod handlers;
 pub mod matching;
+pub mod matching_job;
 pub mod notifications;
 pub mod repositories;
 pub mod routes;

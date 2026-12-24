@@ -833,7 +833,7 @@ async fn test_apply_inventory_handles_null_photo_url(pool: PgPool) {
     set_inventory(&pool, user2_id, card_b, "TRADE", 1).await;
     set_inventory(&pool, user2_id, card_a, "WANT", 1).await;
 
-    // 5. Run the matcher directly (don't wait 60s for the periodic run).
+    // 5. Run the matcher directly (don't wait for the periodic run).
     backend::matching::run_matching_algorithm(&pool)
         .await
         .expect("matcher should run");
