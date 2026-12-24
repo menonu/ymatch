@@ -1,6 +1,6 @@
 # ADR 0015: Background Auto-Match Alerts via Web Push + VAPID
 
-- **Status**: Accepted
+- **Status**: Accepted (which rematches send a push superseded in part by [ADR 0020](0020-no-push-after-rejected-rematch.md))
 - **Date**: 2026-08-10
 - **Supersedes**: —
 - **Related**: [Issue #179](https://github.com/menonu/ymatch/issues/179). Rejects the earlier FCM HTTP v1 direction (closed PR targeting that approach).

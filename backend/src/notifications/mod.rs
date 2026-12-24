@@ -23,7 +23,7 @@ pub const MESSAGE_NOTIFICATION_TITLE: &str = "New message";
 const MATCHES_PATH: &str = "/matches";
 const MESSAGE_PREVIEW_MAX_CHARS: usize = 80;
 
-/// Body text for a new auto-match / rematch reopen.
+/// Body text for a new auto-match, or one reopened after `CANCELLED` (ADR 0020).
 pub fn match_notification_body(partner_username: &str) -> String {
     format!("You have a new match with {partner_username}! Check it out in the Trades tab.")
 }

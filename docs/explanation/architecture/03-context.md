@@ -45,7 +45,7 @@ Source: [`diagrams/03-system-context.d2`](diagrams/03-system-context.d2)
 | Browser ↔ API | HTTPS JSON REST | Base path `/api/v1`; see [API spec](../../reference/api_spec.md). |
 | Browser ↔ images | HTTPS | `/uploads/*` via API static files (`UPLOAD_DIR`). |
 | API ↔ Postgres | TCP SQL | Connection string from env (`DATABASE_URL`). |
-| API → browser push services | Web Push (HTTPS) | Best-effort after match create/reopen, incoming offer, offer accepted, and chat message when `VAPID_PRIVATE_KEY` is set and the user has stored subscriptions ([ADR 0015](../adr/0015-web-push-vapid-auto-match.md), [#577](https://github.com/menonu/ymatch/issues/577)). No-op without VAPID. |
+| API → browser push services | Web Push (HTTPS) | Best-effort after match create/reopen (not after a rejection, [ADR 0020](../adr/0020-no-push-after-rejected-rematch.md)), incoming offer, offer accepted, and chat message when `VAPID_PRIVATE_KEY` is set and the user has stored subscriptions ([ADR 0015](../adr/0015-web-push-vapid-auto-match.md), [#577](https://github.com/menonu/ymatch/issues/577)). No-op without VAPID. |
 | CI ↔ VM | SSH + Docker | GitHub Actions deploy workflows. |
 | Ops ↔ OCI | OCI API / Terraform | Infra and Object Storage; secrets never in git. |
 
