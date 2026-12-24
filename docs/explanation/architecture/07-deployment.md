@@ -24,7 +24,7 @@ Source: [`diagrams/07-deployment-oci.d2`](diagrams/07-deployment-oci.d2)
 | Compose file | `docker-compose.oci.yml` | `docker-compose.staging.yml` |
 | Workflow | `deploy-oci.yml` | `deploy-oci-staging.yml` (start / stop) |
 | Runs | Always | On demand; stopped daily and after a reboot |
-| Resources | Whole VM (2 OCPU / 12 GB) | Capped at 0.5 CPUs / about 1.1 GB; production goes first when the CPU is busy |
+| Resources | Whole VM (1 OCPU / 6 GB, [ADR 0021](../adr/0021-one-core-instance.md)) | Capped at 0.5 CPUs / about 1.1 GB; production goes first when the CPU is busy |
 | Public URL | GitHub var `OCI_DOMAIN` | GitHub var `OCI_DOMAIN_STAGING` (503 while stopped) |
 | Legacy URL | `https://<prod_ip>.nip.io` → session migrate (#527) → `$DOMAIN` | None |
 | Data | Production DB volume | Separate DB volume, kept while stopped |

@@ -54,13 +54,13 @@ variable "availability_domain" {
 variable "instance_ocpus" {
   description = "Number of OCPUs for the A1 instance (the free tier allows 2 in total)"
   type        = number
-  default     = 2
+  default     = 1
 }
 
 variable "instance_memory_gb" {
   description = "Memory in GB for the A1 instance (the free tier allows 12 in total)"
   type        = number
-  default     = 12
+  default     = 6
 }
 
 variable "boot_volume_size_gb" {

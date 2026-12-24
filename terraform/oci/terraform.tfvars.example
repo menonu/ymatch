@@ -22,10 +22,11 @@ compartment_ocid = "ocid1.tenancy.oc1..YOUR_TENANCY_OCID"
 ssh_public_key_v2 = "ssh-ed25519 AAAA... ymatch-oci-v2"
 
 # Instance sizing.
-# The OCI Always Free A1 quota is 2 OCPUs / 12 GB in total (reduced in 2026), so
-# production uses all of it and staging shares the instance (ADR 0019).
-instance_ocpus      = 2
-instance_memory_gb  = 12
+# The OCI Always Free A1 quota is 2 OCPUs / 12 GB in total (reduced in 2026).
+# One instance uses half of it (ADR 0021) and also runs staging (ADR 0019).
+# Changing the size restarts the instance.
+instance_ocpus      = 1
+instance_memory_gb  = 6
 boot_volume_size_gb = 50
 
 # New Relic display name
