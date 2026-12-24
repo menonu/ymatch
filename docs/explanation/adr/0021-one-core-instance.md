@@ -9,7 +9,7 @@
 
 ADR 0019 left production on 2 OCPU / 12 GB, the whole Always Free A1 allowance. Oracle has already halved that allowance once.
 
-The VM needs far less. Over 14 days it used 2.3% of its CPU on average and about 0.8 GB of memory. The two things that could occupy a core for longer have since been limited:
+The VM needs far less. Over 14 days it used 2.3% of its CPU on average and about 0.8 GB of memory. In normal operation, two things could occupy a core for longer. Both have since been limited:
 
 - The periodic matcher takes milliseconds per pass at the current size and runs at most about 5% of the time however much data there is (#607, #610).
 - Staging is capped at 0.5 cores and has the lowest CPU weight, so it yields to production (#615).
@@ -32,10 +32,11 @@ The other half stays unused. It is not a reason to add a second VM; ADR 0019 sti
 **Negative / costs:**
 
 - One busy process can delay everything else. New background work needs its own limit, as the matcher and staging have.
+- The fallback of building the images on the VM, for when GitHub Actions is unavailable, has no CPU limit. On one core it takes longer and can slow the live site. This is accepted for an emergency path.
 - Changing the size restarts the VM, a few minutes of downtime. This applies to going back to 2 OCPU as well.
 
 ## Alternatives Considered
 
 - **Keep 2 OCPU / 12 GB.** Rejected: almost all of it is idle, and the deployment depends on an allowance that has already shrunk.
-- **1 OCPU / 12 GB.** Rejected: production and staging at their limits need about 2 GB, so 6 GB already leaves room for the page cache and growth.
+- **1 OCPU / 12 GB.** Rejected: the VM uses about 0.8 GB and staging is capped at about 1.1 GB, so 6 GB already leaves room for the page cache and growth.
 - **Limit production's containers instead of resizing.** Rejected: it would not reduce what is taken from the allowance.

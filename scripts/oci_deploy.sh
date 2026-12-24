@@ -50,7 +50,7 @@ cd "$REPO_DIR"
 
 # Build and start all services
 echo ""
-echo "Building and starting containers (this may take 10-20 minutes on first run)..."
+echo "Building and starting containers (the first run can take well over 20 minutes on one core)..."
 
 # Free BuildKit cache before compile so a tight 50GB disk can still build (#581).
 oci_prune_build_cache

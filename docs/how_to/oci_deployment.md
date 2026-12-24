@@ -46,7 +46,7 @@ Legacy `https://<ip>.nip.io` serves a **one-shot session migration page** (`cadd
 | Outbound Data | 10 TB/month | Minimal | ✅ FREE |
 | VCN, Subnet, IGW | No charge | — | ✅ FREE |
 
-> **Note**: The A1 quota is shared across the tenancy and was reduced from 4 OCPUs / 24 GB to 2 OCPUs / 12 GB in 2026. The VM uses half of it ([ADR 0021](../explanation/adr/0021-one-core-instance.md)). Changing `instance_ocpus` or `instance_memory_gb` restarts the VM.
+> **Note**: The A1 quota is shared across the tenancy and was reduced from 4 OCPUs / 24 GB to 2 OCPUs / 12 GB in 2026. The VM uses half of it ([ADR 0021](../explanation/adr/0021-one-core-instance.md)). Changing `instance_ocpus` or `instance_memory_gb` restarts the VM. The other half is left unused on purpose; do not add a second A1 instance.
 
 ## Prerequisites
 
@@ -131,7 +131,7 @@ ssh -i ~/.ssh/oci_ymatch ubuntu@<PUBLIC_IP> \
   "cd ~/ymatch && ./scripts/oci_deploy.sh <db_password>"
 ```
 
-The first build takes ~10-20 minutes (compiling Rust on ARM). Subsequent rebuilds are much faster thanks to Docker layer caching.
+The first build compiles Rust on the VM and took 10-20 minutes on 2 OCPUs; expect longer on one. Subsequent rebuilds are much faster thanks to Docker layer caching.
 
 ### Step 4: Verify
 
@@ -197,7 +197,8 @@ UTC): a Docker upgrade or reboot would interrupt it.
 ### Building on the VM
 
 The scripts below build **on the VM** and are a fallback for when Actions is
-unavailable. They tag their images `:local`.
+unavailable. They tag their images `:local`. A build has no CPU limit, so on the
+one-core VM it takes longer and can slow the live site.
 
 ### Backend Only
 
