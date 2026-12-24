@@ -21,7 +21,7 @@ Public hostnames come from **GitHub Actions repository variables** (not hard-cod
 
 | Environment | Instance | OCPUs / Memory | Public FQDN (repo variable) | Deploy workflow |
 |-------------|----------|----------------|-----------------------------|-----------------|
-| Production | `ymatch-arm-v2` | 2 / 12 GB | `OCI_DOMAIN` | `deploy-oci.yml` |
+| Production | `ymatch-arm-v2` | 1 / 6 GB | `OCI_DOMAIN` | `deploy-oci.yml` |
 | Staging | `ymatch-arm-v2` (on demand) | capped at 0.5 / 1.1 GB | `OCI_DOMAIN_STAGING` | `deploy-oci-staging.yml` |
 
 Legacy `https://<ip>.nip.io` serves a **one-shot session migration page** (`caddy/migrate-session.html`, issue #527): it reads the guest UUID from the old origin’s `localStorage` and navigates to `https://$DOMAIN/?restore_uuid=…` so the Flutter app can call the existing restore path. Without a saved UUID it still lands on the new site welcome screen. After a soak period this can be simplified back to a permanent redirect only.
@@ -38,15 +38,15 @@ Legacy `https://<ip>.nip.io` serves a **one-shot session migration page** (`cadd
 
 | Resource | Free Tier Limit | Our Usage | Status |
 |----------|----------------|-----------|--------|
-| A1 Flex ARM (OCPUs) | 2 OCPUs total | 2 OCPUs | ✅ FREE |
-| A1 Flex ARM (Memory) | 12 GB total | 12 GB | ✅ FREE |
+| A1 Flex ARM (OCPUs) | 2 OCPUs total | 1 OCPU | ✅ FREE |
+| A1 Flex ARM (Memory) | 12 GB total | 6 GB | ✅ FREE |
 | Boot Volume | 200 GB total | 50 GB | ✅ FREE |
 | Object Storage | 20 GB total | DB backups (`ymatch-db-backups`) + tfstate | ✅ FREE |
 | Public IPv4 | 2 included (no charge) | 1 IP | ✅ FREE |
 | Outbound Data | 10 TB/month | Minimal | ✅ FREE |
 | VCN, Subnet, IGW | No charge | — | ✅ FREE |
 
-> **Note**: The A1 quota is shared across the tenancy and was reduced from 4 OCPUs / 24 GB to 2 OCPUs / 12 GB in 2026. Production uses all of it, so do not add a second A1 instance.
+> **Note**: The A1 quota is shared across the tenancy and was reduced from 4 OCPUs / 24 GB to 2 OCPUs / 12 GB in 2026. The VM uses half of it ([ADR 0021](../explanation/adr/0021-one-core-instance.md)). Changing `instance_ocpus` or `instance_memory_gb` restarts the VM.
 
 ## Prerequisites
 
@@ -84,9 +84,9 @@ compartment_ocid = "ocid1.compartment.oc1..xxxx"
 ssh_public_key   = "ssh-ed25519 AAAA..."
 db_password      = "YourSecureDatabasePassword"
 
-# Optional: Adjust instance size (defaults: 2 OCPUs, 12 GB)
-# instance_ocpus      = 2
-# instance_memory_gb  = 12
+# Optional: Adjust instance size (defaults: 1 OCPU, 6 GB)
+# instance_ocpus      = 1
+# instance_memory_gb  = 6
 # boot_volume_size_gb = 100
 EOF
 ```

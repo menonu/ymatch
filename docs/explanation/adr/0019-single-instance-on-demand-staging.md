@@ -1,6 +1,6 @@
 # ADR 0019: Single Instance with On-Demand Staging
 
-- **Status**: Accepted
+- **Status**: Accepted (instance size superseded in part by [ADR 0021](0021-one-core-instance.md))
 - **Date**: 2026-12-23
 - **Supersedes**: None (reverses the separate staging VM from issue #209, which had no ADR)
 
