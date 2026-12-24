@@ -20,9 +20,10 @@ trap 'rm -rf "$WORK"' EXIT
 # 1. Compose isolation, checked on the resolved configuration
 # ---------------------------------------------------------------------------
 export DB_PASSWORD=x PUBLIC_IP=192.0.2.1 DOMAIN=app.example.org IMAGE_TAG=abc
-STAGING_DOMAIN=stg.example.org docker compose --env-file /dev/null \
+# All profiles, or services behind one would go unchecked.
+STAGING_DOMAIN=stg.example.org docker compose --env-file /dev/null --profile '*' \
   -f "$REPO_ROOT/docker-compose.oci.yml" config --format json >"$WORK/prod.json"
-docker compose --env-file /dev/null \
+docker compose --env-file /dev/null --profile '*' \
   -f "$REPO_ROOT/docker-compose.staging.yml" config --format json >"$WORK/staging.json"
 
 python3 - "$WORK/prod.json" "$WORK/staging.json" <<'PY' || fail "stacks are not isolated"
@@ -61,8 +62,14 @@ for name, svc in S.items():
     check(not svc.get("ports"), f"{name} must not publish ports")
     check(svc.get("restart") == "no", f"{name} must not start on boot")
     check(svc.get("mem_limit") and svc.get("cpus"), f"{name} needs CPU and memory limits")
+    # 2 is the lowest value; containers without one count as 1024 (#615).
+    check(svc.get("cpu_shares") == 2, f"{name} must yield the CPU to production")
     check("build" not in svc, f"{name} must not be buildable on the VM")
     check(svc.get("logging", {}).get("options", {}).get("max-size") == "10m", f"{name} needs a log cap")
+total_cpus = sum(float(svc["cpus"]) for svc in S.values())
+check(total_cpus <= 0.5 + 1e-9, f"staging may use {total_cpus} cores, more than 0.5")
+for name, svc in P.items():
+    check(not svc.get("cpu_shares"), f"{name} must keep the default CPU weight")
 check("@staging-db:" in S["staging-backend"]["environment"]["DATABASE_URL"], "staging must use its own DB")
 PY
 pass "staging and production share only the edge network"
