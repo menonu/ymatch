@@ -22,7 +22,7 @@ Public hostnames come from **GitHub Actions repository variables** (not hard-cod
 | Environment | Instance | OCPUs / Memory | Public FQDN (repo variable) | Deploy workflow |
 |-------------|----------|----------------|-----------------------------|-----------------|
 | Production | `ymatch-arm-v2` | 2 / 12 GB | `OCI_DOMAIN` | `deploy-oci.yml` |
-| Staging | `ymatch-arm-v2` (on demand) | capped at 1.25 / 1.1 GB | `OCI_DOMAIN_STAGING` | `deploy-oci-staging.yml` |
+| Staging | `ymatch-arm-v2` (on demand) | capped at 0.5 / 1.1 GB | `OCI_DOMAIN_STAGING` | `deploy-oci-staging.yml` |
 
 Legacy `https://<ip>.nip.io` serves a **one-shot session migration page** (`caddy/migrate-session.html`, issue #527): it reads the guest UUID from the old origin’s `localStorage` and navigates to `https://$DOMAIN/?restore_uuid=…` so the Flutter app can call the existing restore path. Without a saved UUID it still lands on the new site welcome screen. After a soak period this can be simplified back to a permanent redirect only.
 
