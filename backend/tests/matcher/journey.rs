@@ -92,11 +92,34 @@ async fn set_banned(pool: &PgPool, admin_id: i64, user_id: i64, banned: bool) {
     assert_eq!(status, StatusCode::OK, "{action}");
 }
 
+/// Sorted, so that a random pick does not depend on the order of the list.
 fn merch_ids(listed: &Value, field: &str) -> Vec<i64> {
-    listed[field]
+    let mut ids: Vec<i64> = listed[field]
         .as_array()
         .map(|items| items.iter().map(|i| json_i64(i, "merchId")).collect())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// The items on the table as a user sees them. (An empty list is left out of
+/// the JSON.)
+fn selected_items(listed: &Value) -> Legs {
+    let mut legs: Legs = listed["selectedItems"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|i| {
+                    let field = |key| json_i64(i, key) as i32;
+                    (field("giverUserId"), field("merchId"), field("quantity"))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    legs.sort();
+    legs
 }
 
 /// Offer one of each: an item `user_id` gives and one they receive.
@@ -115,6 +138,25 @@ async fn offer_one_for_one(
     );
     let uri = format!("/api/v1/matches/{match_id}/offer");
     post_json(pool, &uri, &body).await.status()
+}
+
+/// Both users see who made the offer and exactly these items.
+async fn assert_offer_shown(
+    pool: &PgPool,
+    match_id: i64,
+    proposer: i64,
+    partner: i64,
+    legs: &Legs,
+) {
+    for (user, other) in [(proposer, partner), (partner, proposer)] {
+        let listed = list_user_matches(pool, user).await;
+        let seen = listed
+            .iter()
+            .find(|m| json_i64(m, "id") == match_id)
+            .unwrap_or_else(|| panic!("offer to {other} not shown to {user}"));
+        assert_eq!(json_i64(seen, "offeredBy"), proposer, "seen by {user}");
+        assert_eq!(&selected_items(seen), legs, "seen by {user}");
+    }
 }
 
 fn partner_of(listed: &Value, user_id: i64) -> i64 {
@@ -158,6 +200,12 @@ async fn check_items_are_held(pool: &PgPool, label: &str, ending: &str) {
         offer_one_for_one(pool, ab_id, a, b, items).await,
         StatusCode::OK
     );
+    let mut legs = vec![
+        (a as i32, fx.merch_a_id as i32, 1),
+        (b as i32, fx.merch_b_id as i32, 1),
+    ];
+    legs.sort();
+    assert_offer_shown(pool, ab_id, a, b, &legs).await;
 
     let c = login_guest(pool, &format!("{label}-u3"), "tok3").await;
     set_inventory(pool, c, fx.merch_b_id, "TRADE", 1).await;
@@ -228,7 +276,7 @@ async fn test_repeated_rejection_brings_the_same_match_back(pool: PgPool) {
             assert_eq!(seen["status"], "PENDING");
             assert_eq!(seen["lastTerminalStatus"], "REJECTED");
             assert_eq!(json_i64(&seen, "rematchCount"), round);
-            assert!(merch_ids(&seen, "selectedItems").is_empty());
+            assert!(selected_items(&seen).is_empty());
         }
     }
 
@@ -257,6 +305,12 @@ async fn test_banned_user_is_not_matched_until_unbanned(pool: PgPool) {
 
 // --- Random action sequences ---
 
+/// `(giver, merch, quantity)`, sorted.
+type Legs = Vec<(i32, i32, i32)>;
+
+/// `(id, user1, user2, event, group, status, rematch_count)`
+type MatchRow = (i32, i32, i32, i32, String, String, i32);
+
 struct Sim<'a> {
     pool: &'a PgPool,
     rng: Rng,
@@ -267,7 +321,44 @@ struct Sim<'a> {
     done: BTreeMap<&'static str, u32>,
 }
 
-type MatchRow = (i32, i32, i32, i32, String, String, i32);
+/// What an action is supposed to change. Everything else must stay as it was.
+#[derive(Default)]
+struct Effect {
+    text: String,
+    /// The match acted on, and its status afterwards.
+    target: Option<(i64, &'static str)>,
+    /// ADR 0010: this user's inventory changed, so their open matches with
+    /// nothing left to trade in one direction are cancelled.
+    inventory_of: Option<i64>,
+    /// ADR 0008: as above for everyone, plus open matches with this item on
+    /// the table.
+    deleted_merch: Option<i64>,
+}
+
+fn is_open(row: &MatchRow) -> bool {
+    ["PENDING", "OFFERED", "ACCEPTED"].contains(&row.5.as_str())
+}
+
+/// Whether each user of the match TRADEs something the other WANTs.
+fn is_tradable(world: &World, (_, user1, user2, event, group, ..): &MatchRow) -> bool {
+    let holds = |user: &i32, status: &str, merch: i32| {
+        world
+            .inventory
+            .iter()
+            .any(|i| i.user == *user && i.status == status && i.quantity > 0 && i.merch.id == merch)
+    };
+    [(user1, user2), (user2, user1)]
+        .iter()
+        .all(|(giver, receiver)| {
+            world.inventory.iter().any(|i| {
+                i.merch.live
+                    && i.merch.event_id == *event
+                    && i.merch.group.as_ref() == Some(group)
+                    && holds(giver, "TRADE", i.merch.id)
+                    && holds(receiver, "WANT", i.merch.id)
+            })
+        })
+}
 
 impl Sim<'_> {
     fn count(&mut self, what: &'static str, n: usize) {
@@ -286,8 +377,136 @@ impl Sim<'_> {
         .unwrap()
     }
 
+    async fn legs(&self) -> BTreeMap<i32, Legs> {
+        let rows: Vec<(i32, i32, i32, i32)> = sqlx::query_as(
+            "SELECT match_id, giver_user_id, merch_id, quantity FROM match_items ORDER BY 1, 2, 3",
+        )
+        .fetch_all(self.pool)
+        .await
+        .unwrap();
+        let mut legs: BTreeMap<i32, Legs> = BTreeMap::new();
+        for (match_id, giver, merch, quantity) in rows {
+            legs.entry(match_id)
+                .or_default()
+                .push((giver, merch, quantity));
+        }
+        legs
+    }
+
+    /// Run one action and check that it changed what it should and no more.
+    async fn act(&mut self, step: usize, history: &[String]) -> String {
+        let mut expected = self.match_rows().await;
+        let legs = self.legs().await;
+        let effect = match step {
+            BAN_AT | UNBAN_AT => self.toggle_ban().await,
+            _ if DELETE_AT.contains(&step) => self.delete_merch().await,
+            _ => self.user_action().await,
+        };
+
+        let world = load_world(self.pool).await;
+        let mut cancelled = 0;
+        for row in &mut expected {
+            if let Some((id, status)) = effect.target
+                && row.0 as i64 == id
+            {
+                row.5 = status.to_string();
+                continue;
+            }
+            let on_table = |merch: i64| {
+                legs.get(&row.0)
+                    .is_some_and(|l| l.iter().any(|(_, m, _)| *m as i64 == merch))
+            };
+            let affected = effect.deleted_merch.is_some()
+                || effect
+                    .inventory_of
+                    .is_some_and(|user| [row.1 as i64, row.2 as i64].contains(&user));
+            if is_open(row)
+                && (affected && !is_tradable(&world, row)
+                    || effect.deleted_merch.is_some_and(on_table))
+            {
+                row.5 = "CANCELLED".to_string();
+                cancelled += 1;
+            }
+        }
+        self.count("cancelled", cancelled);
+        assert_eq!(
+            self.match_rows().await,
+            expected,
+            "after: {} {history:#?}",
+            effect.text
+        );
+        effect.text
+    }
+
+    /// The user banned at [`BAN_AT`] is the one unbanned at [`UNBAN_AT`].
+    async fn toggle_ban(&mut self) -> Effect {
+        let user = self.users[0];
+        let banned = load_world(self.pool).await.banned.contains(&(user as i32));
+        set_banned(self.pool, self.admin, user, !banned).await;
+        Effect {
+            text: format!("user {user} banned: {}", !banned),
+            ..Effect::default()
+        }
+    }
+
+    /// Delete an item, preferably one that is on the table somewhere.
+    async fn delete_merch(&mut self) -> Effect {
+        let rows = self.match_rows().await;
+        let legs = self.legs().await;
+        let on_table = rows
+            .iter()
+            .filter(|m| is_open(m))
+            .find_map(|m| legs.get(&m.0)?.first().map(|(_, merch, _)| *merch as i64));
+        let merch = on_table.unwrap_or(self.merch[0]);
+        self.merch.retain(|m| *m != merch);
+        let uri = format!("/api/v1/admin/merch/{merch}?user_id={}", self.admin);
+        let status = delete_request(self.pool, &uri).await.status();
+        assert_eq!(status, StatusCode::OK, "delete merch");
+        Effect {
+            text: format!("merch {merch} deleted"),
+            deleted_merch: Some(merch),
+            ..Effect::default()
+        }
+    }
+
+    /// Offer, or counter-offer, one item each way out of what the user's
+    /// match list shows, then check that both users see the result.
+    async fn propose(&mut self, seen: &Value, user: i64, banned: bool) -> StatusCode {
+        let (id, partner) = (json_i64(seen, "id"), partner_of(seen, user));
+        let (give, take) = (merch_ids(seen, "userHaves"), merch_ids(seen, "userWants"));
+        assert!(
+            !give.is_empty() && !take.is_empty(),
+            "an open match must offer something to trade: {seen}"
+        );
+        let give = give[self.rng.below(give.len() as u64) as usize];
+        let take = take[self.rng.below(take.len() as u64) as usize];
+        let result = offer_one_for_one(self.pool, id, user, partner, (give, take)).await;
+        assert!(
+            banned || result == StatusCode::OK,
+            "an offer built from the match list must be accepted, got {result}: {seen}"
+        );
+        if result == StatusCode::OK {
+            // A counter-offer adds to what is already on the table.
+            let mut legs = selected_items(seen);
+            let offered = [(user, give), (partner, take)].map(|(u, m)| (u as i32, m as i32));
+            legs.retain(|(giver, merch, _)| !offered.contains(&(*giver, *merch)));
+            legs.extend(offered.map(|(giver, merch)| (giver, merch, 1)));
+            legs.sort();
+            assert_offer_shown(self.pool, id, user, partner, &legs).await;
+        }
+        result
+    }
+
+    /// Whether `user` sees the match as completed on their side.
+    async fn completed(&self, match_id: i64, user: i64) -> bool {
+        list_user_matches(self.pool, user)
+            .await
+            .iter()
+            .any(|m| json_i64(m, "id") == match_id && m["completedByMe"] == true)
+    }
+
     /// One user does one thing, choosing from what their match list shows.
-    async fn act(&mut self) -> String {
+    async fn user_action(&mut self) -> Effect {
         let user = self.users[self.rng.below(self.users.len() as u64) as usize];
         let banned = load_world(self.pool).await.banned.contains(&(user as i32));
 
@@ -295,78 +514,73 @@ impl Sim<'_> {
             let merch = self.merch[self.rng.below(self.merch.len() as u64) as usize];
             let status = ["WANT", "TRADE"][self.rng.below(2) as usize];
             let quantity = self.rng.below(3) as i32;
-            let before = self.match_rows().await;
             set_inventory(self.pool, user, merch, status, quantity).await;
-            let cancelled = self.newly(&before, "CANCELLED").await;
-            self.count("cancelled", cancelled);
-            return format!("user {user} sets {status} {merch} to {quantity}");
-        }
-        if self.rng.chance(if banned { 40 } else { 4 }) {
-            set_banned(self.pool, self.admin, user, !banned).await;
-            self.count(if banned { "unban" } else { "ban" }, 1);
-            return format!("user {user} banned: {}", !banned);
+            return Effect {
+                text: format!("user {user} sets {status} {merch} to {quantity}"),
+                inventory_of: Some(user),
+                ..Effect::default()
+            };
         }
 
         // Skip matches this user is finished with.
         let mut listed = list_user_matches(self.pool, user).await;
         listed.retain(|m| m["status"] != "CANCELLED" && m["inventoryApplied"] != true);
+        listed.sort_by_key(|m| json_i64(m, "id"));
         if listed.is_empty() {
-            return format!("user {user} has no match to act on");
+            return Effect {
+                text: format!("user {user} has no match to act on"),
+                ..Effect::default()
+            };
         }
         let seen = &listed[self.rng.below(listed.len() as u64) as usize];
         let id = json_i64(seen, "id");
-        let partner = partner_of(seen, user);
         let status = seen["status"].as_str().unwrap();
-        let proposed_by_me = json_i64(seen, "offeredBy") == user;
-        let (action, result) = match status {
-            "PENDING" | "OFFERED" if self.rng.chance(20) => {
-                ("reject", post_status(self.pool, id, user, "REJECTED").await)
+        let my_turn = status == "PENDING" || json_i64(seen, "offeredBy") != user;
+        let (action, new_status) = match status {
+            "PENDING" | "OFFERED" if self.rng.chance(20) => ("reject", "REJECTED"),
+            "PENDING" => ("offer", "OFFERED"),
+            "OFFERED" if my_turn && self.rng.chance(35) => ("counter", "OFFERED"),
+            "OFFERED" if my_turn => ("accept", "ACCEPTED"),
+            "ACCEPTED" => ("complete", "COMPLETED"),
+            "COMPLETED" if seen["completedByMe"] != true => ("complete", "COMPLETED"),
+            "COMPLETED" => ("apply", "COMPLETED"),
+            _ => {
+                return Effect {
+                    text: format!("user {user} waits on {status} match {id}"),
+                    ..Effect::default()
+                };
             }
-            "PENDING" => {
-                let (give, take) = (merch_ids(seen, "userHaves"), merch_ids(seen, "userWants"));
-                assert!(
-                    !give.is_empty() && !take.is_empty(),
-                    "a PENDING match must offer something to trade: {seen}"
-                );
-                let items = (
-                    give[self.rng.below(give.len() as u64) as usize],
-                    take[self.rng.below(take.len() as u64) as usize],
-                );
-                let result = offer_one_for_one(self.pool, id, user, partner, items).await;
-                assert!(
-                    banned || result == StatusCode::OK,
-                    "an offer built from the match list must be accepted, got {result}: {seen}"
-                );
-                ("offer", result)
-            }
-            "OFFERED" if !proposed_by_me => {
-                ("accept", post_status(self.pool, id, user, "ACCEPTED").await)
-            }
-            "ACCEPTED" => (
-                "complete",
-                post_status(self.pool, id, user, "COMPLETED").await,
-            ),
-            "COMPLETED" if seen["completedByMe"] != true => (
-                "complete",
-                post_status(self.pool, id, user, "COMPLETED").await,
-            ),
-            "COMPLETED" => ("apply", apply_inventory(self.pool, id, user).await),
-            _ => return format!("user {user} waits on {status} match {id}"),
+        };
+        let partner = partner_of(seen, user);
+        let partner_completed = self.completed(id, partner).await;
+        let result = match action {
+            "offer" | "counter" => self.propose(seen, user, banned).await,
+            "apply" => apply_inventory(self.pool, id, user).await,
+            _ => post_status(self.pool, id, user, new_status).await,
         };
         assert!(!result.is_server_error(), "{action} returned {result}");
-        if result == StatusCode::OK {
-            self.count(action, 1);
+        let done = result == StatusCode::OK;
+        // Accept and apply may be refused, e.g. for an unbalanced offer.
+        assert!(
+            done || !["reject", "complete"].contains(&action),
+            "{action} match {id} ({status}) returned {result}"
+        );
+        if action == "complete" {
+            // ADR 0018: each user completes for themselves only.
+            assert!(self.completed(id, user).await, "{user} completed {id}");
+            assert_eq!(
+                self.completed(id, partner).await,
+                partner_completed,
+                "{user} completing {id} must not complete it for {partner}"
+            );
         }
-        format!("user {user}: {action} match {id} ({status}) -> {result}")
-    }
-
-    async fn newly(&self, before: &[MatchRow], status: &str) -> usize {
-        let was = |id: i32| before.iter().any(|b| b.0 == id && b.5 == status);
-        self.match_rows()
-            .await
-            .iter()
-            .filter(|m| m.5 == status && !was(m.0))
-            .count()
+        self.count(action, done as usize);
+        Effect {
+            text: format!("user {user}: {action} match {id} ({status}) -> {result}"),
+            target: done.then_some((id, new_status)),
+            inventory_of: (done && action == "apply").then_some(user),
+            ..Effect::default()
+        }
     }
 
     /// Holds at every moment, whatever users did.
@@ -377,7 +591,8 @@ impl Sim<'_> {
         }
         let world = load_world(self.pool).await;
         let rows = self.match_rows().await;
-        for (id, user1, user2, event, group, status, _) in &rows {
+        for row in &rows {
+            let (id, user1, user2, _, _, status, _) = row;
             for user in [*user1, *user2] {
                 let seen = lists[&(user as i64)]
                     .iter()
@@ -396,32 +611,16 @@ impl Sim<'_> {
                     .find(|m| json_i64(m, "id") == *id as i64)
                     .unwrap();
                 assert!(
-                    merch_ids(seen, "selectedItems").is_empty(),
+                    selected_items(seen).is_empty(),
                     "match {id} kept an old offer: {history:#?}"
                 );
             }
 
             // An open match always has something to give in both directions.
-            if ["PENDING", "OFFERED", "ACCEPTED"].contains(&status.as_str()) {
-                for (giver, receiver) in [(user1, user2), (user2, user1)] {
-                    let holds = |user: &i32, status: &str, merch: i32| {
-                        world.inventory.iter().any(|i| {
-                            i.user == *user
-                                && i.status == status
-                                && i.quantity > 0
-                                && i.merch.id == merch
-                        })
-                    };
-                    let tradable = world.inventory.iter().any(|i| {
-                        i.merch.live
-                            && i.merch.event_id == *event
-                            && i.merch.group.as_ref() == Some(group)
-                            && holds(giver, "TRADE", i.merch.id)
-                            && holds(receiver, "WANT", i.merch.id)
-                    });
-                    assert!(tradable, "match {id} is open but dead: {history:#?}");
-                }
-            }
+            assert!(
+                !is_open(row) || is_tradable(&world, row),
+                "match {id} is open but dead: {history:#?}"
+            );
         }
         let shown: usize = lists.values().map(Vec::len).sum();
         let visible = rows.iter().filter(|m| m.5 != "REJECTED").count();
@@ -469,13 +668,20 @@ impl Sim<'_> {
     }
 }
 
+const STEPS: usize = 240;
+/// Rare events happen at fixed steps, so every journey includes them. Steps
+/// divisible by four are matcher passes.
+const BAN_AT: usize = 81;
+const UNBAN_AT: usize = 121;
+const DELETE_AT: [usize; 2] = [102, 161];
+
 async fn check_random_journey(pool: &PgPool, seed: u64) {
     let admin = login_guest(pool, "journey-admin", "tok").await;
     let event = create_event(pool, "Journey", admin).await;
     grant_global_role(pool, admin, "admin").await;
     let mut merch = Vec::new();
     for group in ["G1", "G2"] {
-        for n in 0..3 {
+        for n in 0..4 {
             merch.push(create_merch(pool, event, &format!("{group}-{n}"), group).await);
         }
     }
@@ -499,12 +705,12 @@ async fn check_random_journey(pool: &PgPool, seed: u64) {
     }
 
     let mut history = vec![format!("seed {seed}")];
-    for step in 0..240 {
+    for step in 0..STEPS {
         if step % 4 == 0 {
             sim.pass(&history).await;
             history.push("matcher pass".to_string());
         } else {
-            let action = sim.act().await;
+            let action = sim.act(step, &history).await;
             history.push(action);
         }
         sim.check_views(&history).await;
@@ -515,12 +721,11 @@ async fn check_random_journey(pool: &PgPool, seed: u64) {
         "reopened",
         "cancelled",
         "offer",
+        "counter",
         "accept",
         "reject",
         "complete",
         "apply",
-        "ban",
-        "unban",
     ] {
         assert!(
             sim.done.contains_key(what),
