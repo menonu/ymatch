@@ -57,9 +57,10 @@ flowchart TD
   E --> F
 ```
 
-Matching creates or reopens **PENDING** opportunities. After insert or rematch
-reopen, both parties get a best-effort Web Push ([ADR 0015](../adr/0015-web-push-vapid-auto-match.md)).
-It does not move inventory.
+Matching creates or reopens **PENDING** opportunities. It does not move inventory.
+Both parties get a best-effort Web Push ([ADR 0015](../adr/0015-web-push-vapid-auto-match.md))
+for a new match and for one reopened after `CANCELLED`, but not for one reopened
+after `REJECTED` ([ADR 0020](../adr/0020-no-push-after-rejected-rematch.md)).
 It uses only **TRADE** (supply) and **WANT** (demand); **HAVE** is ignored
 ([inventory status semantics](#inventory-status-semantics)). Scope rules:
 [ADR 0001](../adr/0001-match-scoped-to-item-group.md). Rematch after reject/cancel:

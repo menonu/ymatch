@@ -81,7 +81,7 @@ A **background task** in the API process (`MATCHING_INTERVAL_SECONDS`) runs
    with a mutual TRADE/WANT edge (live merch, non-banned users, non-empty group)
    and no active or COMPLETED match. Pairs come oldest WANT first.
 2. For each result, `insert_pending` or `reopen_terminal` (ADR 0012), then
-   best-effort notify.
+   best-effort notify unless the match was `REJECTED` (ADR 0020).
 
 The number of queries needed to find candidates is constant, but the work is
 not: the query joins every WANT with every TRADE of the same item, so its cost

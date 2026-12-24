@@ -116,8 +116,9 @@ Migrations, issue numbers, and API routes (`POST /api/v1/...`) are fine when the
 | [0012](0012-rematch-after-reject-or-cancel.md) | Rematch After Reject or Cancel (Reopen PENDING with Prior-History Annotation) | Accepted | 2026-07-18 |
 | [0013](0013-group-scope-rbac.md) | Group-Scoped RBAC (`scope_type = 'group'`) | Accepted | 2026-07-21 |
 | [0014](0014-fail-closed-inventory-apply.md) | Fail-Closed TRADE Capacity (HAVE Optional) | Accepted | 2026-07-22 |
-| [0015](0015-web-push-vapid-auto-match.md) | Background Auto-Match Alerts via Web Push + VAPID | Accepted | 2026-08-10 |
+| [0015](0015-web-push-vapid-auto-match.md) | Background Auto-Match Alerts via Web Push + VAPID | Accepted (which rematches send a push superseded in part by [0020](0020-no-push-after-rejected-rematch.md)) | 2026-08-10 |
 | [0016](0016-global-editor-role.md) | Global `editor` Role | Accepted | 2026-08-10 |
 | [0017](0017-apply-inventory-decrements-receiver-want.md) | Apply Inventory Decrements Receiver WANT | Accepted | 2026-09-05 |
 | [0018](0018-per-user-match-completion.md) | Per-User Match Completion | Accepted | 2026-10-07 |
 | [0019](0019-single-instance-on-demand-staging.md) | Single Instance with On-Demand Staging | Accepted | 2026-12-23 |
+| [0020](0020-no-push-after-rejected-rematch.md) | No Push When a Rejected Match Is Reopened | Accepted | 2026-12-24 |
