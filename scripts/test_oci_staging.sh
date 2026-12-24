@@ -61,8 +61,14 @@ for name, svc in S.items():
     check(not svc.get("ports"), f"{name} must not publish ports")
     check(svc.get("restart") == "no", f"{name} must not start on boot")
     check(svc.get("mem_limit") and svc.get("cpus"), f"{name} needs CPU and memory limits")
+    # 2 is the lowest value; containers without one count as 1024 (#615).
+    check(svc.get("cpu_shares") == 2, f"{name} must yield the CPU to production")
     check("build" not in svc, f"{name} must not be buildable on the VM")
     check(svc.get("logging", {}).get("options", {}).get("max-size") == "10m", f"{name} needs a log cap")
+total_cpus = sum(float(svc["cpus"]) for svc in S.values())
+check(total_cpus <= 0.5 + 1e-9, f"staging may use {total_cpus} cores, more than 0.5")
+for name, svc in P.items():
+    check(not svc.get("cpu_shares"), f"{name} must keep the default CPU weight")
 check("@staging-db:" in S["staging-backend"]["environment"]["DATABASE_URL"], "staging must use its own DB")
 PY
 pass "staging and production share only the edge network"

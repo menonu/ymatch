@@ -8,13 +8,16 @@
 #     the edge network could receive production traffic.
 #   - Only the backend and frontend join `edge`, where production's Caddy
 #     reaches them. The database stays on the private default network.
-#   - No published ports, no restart on boot, and hard CPU/memory limits.
+#   - No published ports, no restart on boot, and hard CPU/memory limits
+#     (0.5 cores in total).
 
 name: ymatch-staging
 
 x-staging: &staging
   # Off after a reboot: staging runs only when someone starts it.
   restart: "no"
+  # Lowest CPU weight: when the CPU is busy, production goes first (#615).
+  cpu_shares: 2
   logging:
     driver: json-file
     options:
@@ -26,7 +29,7 @@ services:
     <<: *staging
     image: ghcr.io/menonu/ymatch/postgres:16-alpine
     container_name: ymatch_staging_db
-    cpus: 0.5
+    cpus: 0.2
     mem_limit: 512m
     environment:
       POSTGRES_USER: ymatch_user
@@ -44,7 +47,7 @@ services:
     <<: *staging
     image: ymatch-staging-backend:${IMAGE_TAG:?Set IMAGE_TAG env var}
     container_name: ymatch_staging_backend
-    cpus: 0.5
+    cpus: 0.2
     mem_limit: 512m
     environment:
       DATABASE_URL: "postgres://ymatch_user:${DB_PASSWORD}@staging-db:5432/ymatch"
@@ -67,7 +70,7 @@ services:
     <<: *staging
     image: ymatch-staging-frontend:${IMAGE_TAG:?Set IMAGE_TAG env var}
     container_name: ymatch_staging_frontend
-    cpus: 0.25
+    cpus: 0.1
     mem_limit: 128m
     networks:
       - edge
